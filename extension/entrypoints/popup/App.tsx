@@ -1,5 +1,12 @@
 import { useState, useEffect } from 'react';
-import { parseCSVorTableText, parseXLSXBuffer, downloadTemplateExcel, type ParsedLessonRow, type ParsedWorkbookSheet } from '../../utils/excel-parser';
+import {
+  parseCSVorTableText,
+  parseXLSXBuffer,
+  downloadTemplateExcel,
+  downloadMultiDiaryIescolarTemplateExcel,
+  type ParsedLessonRow,
+  type ParsedWorkbookSheet,
+} from '../../utils/excel-parser';
 import {
   fetchTeacherClassesFromSiage,
   clearSavedClasses,
@@ -12,7 +19,11 @@ import {
   type SiageFetchedClass,
   type SiageAttendanceHistoryItem,
 } from '../../utils/siage-api';
-import type { IescolarDiaryItem } from '../../utils/iescolar-driver';
+import {
+  buildMultiDiaryIescolarAiPrompt,
+  type IescolarDiaryItem,
+  type IescolarCalendarScanResult,
+} from '../../utils/iescolar-driver';
 import './style.css';
 
 interface StudentCallItem {
@@ -27,9 +38,13 @@ interface StudentCallItem {
 export default function App() {
   const [activeTab, setActiveTab] = useState<'today' | 'call' | 'excel'>('today');
   const [isLoadingClasses, setIsLoadingClasses] = useState(false);
-  const [currentPlatform, setCurrentPlatform] = useState<'siage' | 'iescolar' | 'other'>('siage');
+  const [currentPlatform, setCurrentPlatform] = useState<'siage' | 'iescolar' | 'other'>('other');
+  const [detectedHost, setDetectedHost] = useState<string>('');
   const [iescolarDiary, setIescolarDiary] = useState<{ escola?: string; turma?: string; turno?: string; disciplina?: string; label: string } | null>(null);
   const [iescolarDiaries, setIescolarDiaries] = useState<IescolarDiaryItem[]>([]);
+  const [iescolarCapturedScans, setIescolarCapturedScans] = useState<IescolarCalendarScanResult[]>([]);
+  const [isScanningCalendar, setIsScanningCalendar] = useState(false);
+  const [iescolarOnlyPending, setIescolarOnlyPending] = useState<boolean>(false);
 
   // Turmas Reais do SIAGE
   const [siageClasses, setSiageClasses] = useState<SiageFetchedClass[]>([]);
@@ -75,7 +90,7 @@ export default function App() {
   // Carregar turmas, senha, plano Excel e diários do iEscolar salvos do storage local ao abrir
   useEffect(() => {
     if (typeof chrome !== 'undefined' && chrome.storage && chrome.storage.local) {
-      chrome.storage.local.get(['siageClasses', 'siagePassword', 'savedPlan', 'savedSheets', 'iescolarDiaries'], (result) => {
+      chrome.storage.local.get(['siageClasses', 'siagePassword', 'savedPlan', 'savedSheets', 'iescolarDiaries', 'iescolarCapturedCalendars', 'lastIescolarCalendarScan'], (result) => {
         if (result.siageClasses && Array.isArray(result.siageClasses) && result.siageClasses.length > 0) {
           const sanitized = filterValidClasses(result.siageClasses);
           setSiageClasses(sanitized);
@@ -85,6 +100,11 @@ export default function App() {
         }
         if (result.iescolarDiaries && Array.isArray(result.iescolarDiaries)) {
           setIescolarDiaries(result.iescolarDiaries);
+        }
+        if (Array.isArray(result.iescolarCapturedCalendars) && result.iescolarCapturedCalendars.length > 0) {
+          setIescolarCapturedScans(result.iescolarCapturedCalendars);
+        } else if (result.lastIescolarCalendarScan && result.lastIescolarCalendarScan.dates) {
+          setIescolarCapturedScans([result.lastIescolarCalendarScan]);
         }
         if (result.siagePassword) {
           setSiagePassword(result.siagePassword);
@@ -97,19 +117,39 @@ export default function App() {
 
     // Identificar plataforma ativa na aba aberta do navegador
     if (typeof chrome !== 'undefined' && chrome.tabs) {
-      chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => {
-        if (tab?.url?.includes('iescolaronline.com.br')) {
+      chrome.tabs.query({ active: true, currentWindow: true }).then(async ([tab]) => {
+        const rawUrl = (tab?.url || tab?.pendingUrl || '').trim();
+        const urlLower = rawUrl.toLowerCase();
+        try {
+          if (rawUrl) setDetectedHost(new URL(rawUrl).hostname);
+        } catch {}
+
+        if (urlLower.includes('iescolaronline.com.br')) {
           setCurrentPlatform('iescolar');
-          if (tab.id) {
+          if (tab?.id) {
             chrome.tabs.sendMessage(tab.id, { action: 'CHECK_SYSTEM' }).then(res => {
               if (res?.diary) setIescolarDiary(res.diary);
             }).catch(() => {});
           }
-        } else if (tab?.url?.includes('professor.see.pb.gov.br')) {
-          setCurrentPlatform('siage');
-        } else {
-          setCurrentPlatform('other');
+          return;
         }
+
+        if (urlLower.includes('professor.see.pb.gov.br')) {
+          setCurrentPlatform('siage');
+          return;
+        }
+
+        // Fallback via content script caso tab.url não esteja disponível
+        if (tab?.id) {
+          const probe = await chrome.tabs.sendMessage(tab.id, { action: 'CHECK_SYSTEM' }).catch(() => null);
+          if (probe?.system === 'iescolar') {
+            setCurrentPlatform('iescolar');
+            if (probe.diary) setIescolarDiary(probe.diary);
+            return;
+          }
+        }
+
+        setCurrentPlatform('other');
       }).catch(() => {});
     }
   }, []);
@@ -215,11 +255,12 @@ export default function App() {
       try {
         const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
         if (tab?.id) {
-          if (tab.url?.includes('iescolaronline.com.br')) {
+          const tabUrl = (tab.url || tab.pendingUrl || '').toLowerCase();
+          if (tabUrl.includes('iescolaronline.com.br')) {
             await chrome.tabs.sendMessage(tab.id, { action, payload });
             return;
           }
-          if (tab.url?.includes('professor.see.pb.gov.br')) {
+          if (tabUrl.includes('professor.see.pb.gov.br')) {
             await chrome.tabs.sendMessage(tab.id, { action, payload });
             return;
           }
@@ -414,11 +455,127 @@ Execute o código em Python, gere o arquivo "Planejamento_Anual_Completo.xlsx" c
     }
   };
 
+  const saveCapturedScansList = (nextList: IescolarCalendarScanResult[]) => {
+    setIescolarCapturedScans(nextList);
+    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+      chrome.storage.local.set({ iescolarCapturedCalendars: nextList });
+    }
+  };
+
   const copyChatGptPrompt = () => {
-    const prompt = buildAnnualPlanPrompt();
+    const prompt = currentPlatform === 'iescolar' && iescolarCapturedScans.length > 0
+      ? buildMultiDiaryIescolarAiPrompt(iescolarCapturedScans, {
+          targetAi: 'chatgpt',
+          onlyPending: iescolarOnlyPending,
+        })
+      : buildAnnualPlanPrompt();
     navigator.clipboard.writeText(prompt);
     setPromptCopied(true);
     setTimeout(() => setPromptCopied(false), 2500);
+  };
+
+  const handleScanIescolarCalendar = async () => {
+    setIsScanningCalendar(true);
+    try {
+      if (typeof chrome !== 'undefined' && chrome.tabs) {
+        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        if (tab?.id) {
+          const resp: IescolarCalendarScanResult | null = await chrome.tabs
+            .sendMessage(tab.id, { action: 'SCAN_IESCOLAR_CALENDAR' })
+            .catch(() => null);
+          if (!resp) {
+            alert('Não foi possível ler o calendário.\n\nRecarregue a página do iEscolar (F5) na tela de Registro de Aula e tente novamente.');
+            return;
+          }
+          if (resp.success && resp.dates?.length > 0) {
+            // Acumula na lista de diários capturados (substituindo se o mesmo diário já estiver na lista)
+            const nextList = [
+              ...iescolarCapturedScans.filter(
+                s => s.recommendedSheetName.toLowerCase() !== resp.recommendedSheetName.toLowerCase()
+              ),
+              resp,
+            ];
+            saveCapturedScansList(nextList);
+            if (resp.diary) setIescolarDiary(resp.diary);
+            alert(
+              `✅ Diário adicionado à captura!\n\n` +
+              `Aba: ${resp.recommendedSheetName}\n` +
+              `Datas habilitadas: ${resp.dates.length} dia(s)\n` +
+              (resp.weekdayLessonsSummary ? `Aulas por dia detectadas: ${resp.weekdayLessonsSummary}\n` : '') +
+              `• Pendentes até hoje: ${resp.pendingDates?.length || 0}\n` +
+              `• Já registradas: ${resp.registeredDates?.length || 0}\n` +
+              `• Futuras: ${resp.futureDates?.length || 0}\n\n` +
+              `Total acumulado: ${nextList.length} diário(s).\n` +
+              `Você pode abrir outro diário e capturar mais um, ou gerar agora a planilha unificada!`
+            );
+          } else {
+            alert(`⚠️ ${resp.error || 'Nenhuma data habilitada encontrada. Abra a tela de Registro de Aula de um diário no iEscolar.'}`);
+          }
+        }
+      }
+    } catch (e: any) {
+      alert(`Erro ao capturar calendário: ${e?.message || e}`);
+    } finally {
+      setIsScanningCalendar(false);
+    }
+  };
+
+  const handleOpenIescolarAi = (targetAi: 'chatgpt' | 'gemini') => {
+    if (iescolarCapturedScans.length === 0) {
+      alert('Clique primeiro em "Capturar Datas e Tempos deste Diário" na tela de Registro de Aula do iEscolar.');
+      return;
+    }
+
+    const prompt = buildMultiDiaryIescolarAiPrompt(iescolarCapturedScans, {
+      targetAi,
+      onlyPending: iescolarOnlyPending,
+    });
+
+    try {
+      navigator.clipboard.writeText(prompt);
+      setPromptCopied(true);
+      setTimeout(() => setPromptCopied(false), 3000);
+    } catch (e) {
+      console.warn('Erro ao copiar prompt iEscolar:', e);
+    }
+
+    if (targetAi === 'gemini') {
+      const geminiUrl = 'https://gemini.google.com/app';
+      alert(`✅ Prompt unificado (${iescolarCapturedScans.length} diário(s)) copiado!\n\nO Gemini vai abrir agora — basta colar com Ctrl+V e enviar.`);
+      if (typeof chrome !== 'undefined' && chrome.tabs) {
+        chrome.tabs.create({ url: geminiUrl });
+      } else {
+        window.open(geminiUrl, '_blank');
+      }
+      return;
+    }
+
+    const canPassInUrl = prompt.length <= 3200;
+    const chatGptUrl = canPassInUrl
+      ? `https://chatgpt.com/?q=${encodeURIComponent(prompt)}`
+      : 'https://chatgpt.com/';
+
+    if (!canPassInUrl) {
+      alert(`✅ Prompt unificado (${iescolarCapturedScans.length} diário(s) com datas e aulas reais) copiado!\n\nO ChatGPT vai abrir agora — cole com Ctrl+V e envie para baixar o .xlsx completo.`);
+    }
+
+    if (typeof chrome !== 'undefined' && chrome.tabs) {
+      chrome.tabs.create({ url: chatGptUrl });
+    } else {
+      window.open(chatGptUrl, '_blank');
+    }
+  };
+
+  const handleDownloadIescolarBaseExcel = () => {
+    if (iescolarCapturedScans.length === 0) {
+      alert('Capture primeiro as datas reais do calendário do iEscolar.');
+      return;
+    }
+    const diariesPayload = iescolarCapturedScans.map(scan => ({
+      sheetName: scan.recommendedSheetName,
+      dates: iescolarOnlyPending && scan.pendingDates.length > 0 ? scan.pendingDates : scan.dates,
+    }));
+    downloadMultiDiaryIescolarTemplateExcel(diariesPayload);
   };
 
   const absencesCount = callStudents.filter(s => !s.present).length;
@@ -583,22 +740,44 @@ Execute o código em Python, gere o arquivo "Planejamento_Anual_Completo.xlsx" c
           <div>
             <div className="brand-title">Professor Sync</div>
             <div className="brand-subtitle">
-              {currentPlatform === 'iescolar' ? 'iEscolar Marizópolis v1.0' : 'SIAGE PB Assistant v1.0'}
+              {currentPlatform === 'iescolar'
+                ? 'iEscolar Online v1.1'
+                : currentPlatform === 'siage'
+                ? 'SIAGE PB Assistant v1.1'
+                : 'SIAGE & iEscolar v1.1'}
             </div>
           </div>
         </div>
         <div
           className="status-badge"
           style={{
-            borderColor: currentPlatform === 'iescolar' ? 'rgba(56, 189, 248, 0.4)' : undefined,
-            color: currentPlatform === 'iescolar' ? '#38bdf8' : undefined,
+            borderColor: currentPlatform === 'iescolar'
+              ? 'rgba(56, 189, 248, 0.4)'
+              : currentPlatform === 'other'
+              ? 'rgba(161, 161, 170, 0.35)'
+              : undefined,
+            color: currentPlatform === 'iescolar'
+              ? '#38bdf8'
+              : currentPlatform === 'other'
+              ? '#a1a1aa'
+              : undefined,
           }}
         >
           <span
             className="status-dot"
-            style={{ background: currentPlatform === 'iescolar' ? '#38bdf8' : undefined }}
+            style={{
+              background: currentPlatform === 'iescolar'
+                ? '#38bdf8'
+                : currentPlatform === 'other'
+                ? '#71717a'
+                : undefined,
+            }}
           ></span>
-          {currentPlatform === 'iescolar' ? 'iEscolar Ativo' : 'SIAGE Ativo'}
+          {currentPlatform === 'iescolar'
+            ? 'iEscolar Ativo'
+            : currentPlatform === 'siage'
+            ? 'SIAGE Ativo'
+            : 'Fora do Portal'}
         </div>
       </div>
 
@@ -1307,67 +1486,234 @@ Execute o código em Python, gere o arquivo "Planejamento_Anual_Completo.xlsx" c
               <span className="card-tag">Agente GPT • .xlsx</span>
             </div>
 
-            {/* Banner do Agente ChatGPT Especialista */}
-            <div
-              style={{
-                background: 'linear-gradient(135deg, rgba(16, 185, 129, 0.12) 0%, rgba(59, 130, 246, 0.12) 100%)',
-                border: '1px solid rgba(52, 211, 153, 0.3)',
-                borderRadius: '8px',
-                padding: '10px 12px',
-                marginBottom: '10px',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-              }}
-            >
-              <div>
-                <strong style={{ fontSize: '12px', color: '#f4f4f5', display: 'flex', alignItems: 'center', gap: '5px' }}>
-                  <span>🤖</span> Gerar Plano Anual no ChatGPT
-                </strong>
-                <span style={{ fontSize: '10px', color: '#a1a1aa' }}>
-                  Abre o ChatGPT com o prompt e turmas já preenchidos
-                </span>
-              </div>
-              <button
-                type="button"
-                className="btn-primary"
-                onClick={handleOpenChatGptWithPrompt}
+            {/* Fluxo Inteligente de Planilha com Datas Reais (iEscolar) vs SIAGE */}
+            {currentPlatform === 'iescolar' ? (
+              <div
                 style={{
-                  fontSize: '11px',
-                  padding: '6px 12px',
-                  whiteSpace: 'nowrap',
-                  cursor: 'pointer',
+                  background: 'linear-gradient(135deg, rgba(14, 165, 233, 0.12) 0%, rgba(99, 102, 241, 0.12) 100%)',
+                  border: '1px solid rgba(56, 189, 248, 0.35)',
+                  borderRadius: '8px',
+                  padding: '10px 12px',
+                  marginBottom: '10px',
                   display: 'flex',
-                  alignItems: 'center',
-                  gap: '4px',
+                  flexDirection: 'column',
+                  gap: '8px',
                 }}
               >
-                {promptCopied ? '✅ Abrindo...' : '⚡ Abrir ChatGPT ↗'}
-              </button>
-            </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <div>
+                    <strong style={{ fontSize: '12px', color: '#f4f4f5', display: 'flex', alignItems: 'center', gap: '5px' }}>
+                      <span>📅</span> Gerar Planilha Multi-Diários (Datas + Tempos Reais)
+                    </strong>
+                    <span style={{ fontSize: '10px', color: '#a1a1aa' }}>
+                      Captura os dias em negrito e detecta sozinho se o dia tem 1, 2 ou 3 aulas
+                    </span>
+                  </div>
+                </div>
 
-            {/* Botão Baixar Modelo Padrão */}
-            <button
-              type="button"
-              className="btn-secondary"
-              style={{
-                width: '100%',
-                fontSize: '11px',
-                padding: '7px 10px',
-                marginBottom: '8px',
-                background: 'rgba(56, 189, 248, 0.1)',
-                borderColor: 'rgba(56, 189, 248, 0.3)',
-                color: '#38bdf8',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: '6px',
-                cursor: 'pointer',
-              }}
-              onClick={downloadTemplateExcel}
-            >
-              <span>📥</span> Baixar Modelo Oficial de Excel (.xlsx)
-            </button>
+                <button
+                  type="button"
+                  className="btn-primary"
+                  disabled={isScanningCalendar}
+                  onClick={handleScanIescolarCalendar}
+                  style={{
+                    background: 'linear-gradient(135deg, #0284c7 0%, #0369a1 100%)',
+                    fontSize: '11px',
+                    padding: '7px 10px',
+                    cursor: 'pointer',
+                  }}
+                >
+                  {isScanningCalendar
+                    ? '⏳ Lendo calendário e aulas/dia no iEscolar...'
+                    : '📅 Capturar Calendário + Tempos do Diário Aberto'}
+                </button>
+
+                {iescolarCapturedScans.length > 0 && (
+                  <div
+                    style={{
+                      background: '#09090b',
+                      border: '1px solid #27272a',
+                      borderRadius: '6px',
+                      padding: '8px',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '6px',
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <span style={{ fontSize: '11px', color: '#38bdf8', fontWeight: 700 }}>
+                        📚 {iescolarCapturedScans.length} diário(s) pronto(s) p/ planilha
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => saveCapturedScansList([])}
+                        style={{ background: 'transparent', border: 'none', color: '#ef4444', fontSize: '10px', cursor: 'pointer' }}
+                      >
+                        🗑️ Limpar
+                      </button>
+                    </div>
+
+                    {/* Lista de diários capturados */}
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', maxHeight: '110px', overflowY: 'auto' }}>
+                      {iescolarCapturedScans.map(scan => (
+                        <div
+                          key={scan.recommendedSheetName}
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            background: '#141416',
+                            border: '1px solid #27272a',
+                            borderRadius: '5px',
+                            padding: '5px 7px',
+                            gap: '6px',
+                          }}
+                        >
+                          <div style={{ minWidth: 0 }}>
+                            <div style={{ fontSize: '11px', color: '#f4f4f5', fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                              ✅ {scan.recommendedSheetName}
+                            </div>
+                            <div style={{ fontSize: '9px', color: '#a1a1aa' }}>
+                              <strong style={{ color: '#34d399' }}>{scan.dates.length} datas</strong>
+                              {scan.weekdayLessonsSummary ? ` · ${scan.weekdayLessonsSummary}` : ''}
+                              {` · ${scan.pendingDates.length} pend.`}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              saveCapturedScansList(
+                                iescolarCapturedScans.filter(s => s.recommendedSheetName !== scan.recommendedSheetName)
+                              )
+                            }
+                            style={{ background: 'transparent', border: 'none', color: '#71717a', fontSize: '12px', cursor: 'pointer', padding: '0 4px' }}
+                            title="Remover este diário da lista"
+                          >
+                            &times;
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+
+                    {/* Opção Só pendentes */}
+                    <label style={{ fontSize: '10px', color: '#a1a1aa', display: 'flex', alignItems: 'center', gap: '5px', cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={iescolarOnlyPending}
+                        onChange={e => setIescolarOnlyPending(e.target.checked)}
+                      />
+                      Gerar apenas datas pendentes (até hoje e ainda sem registro)
+                    </label>
+
+                    {/* Botões ChatGPT / Gemini / Baixar Excel Unificado */}
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px', marginTop: '2px' }}>
+                      <button
+                        type="button"
+                        className="btn-primary"
+                        onClick={() => handleOpenIescolarAi('chatgpt')}
+                        style={{ fontSize: '11px', padding: '6px 8px', cursor: 'pointer' }}
+                      >
+                        🤖 ChatGPT (.xlsx) ↗
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-primary"
+                        onClick={() => handleOpenIescolarAi('gemini')}
+                        style={{
+                          fontSize: '11px',
+                          padding: '6px 8px',
+                          cursor: 'pointer',
+                          background: 'linear-gradient(135deg, #2563eb 0%, #7c3aed 100%)',
+                        }}
+                      >
+                        ✨ Gemini (Copiar) ↗
+                      </button>
+                    </div>
+
+                    <button
+                      type="button"
+                      className="btn-secondary"
+                      onClick={handleDownloadIescolarBaseExcel}
+                      style={{
+                        width: '100%',
+                        fontSize: '10px',
+                        padding: '6px 8px',
+                        background: 'rgba(52, 211, 153, 0.1)',
+                        borderColor: 'rgba(52, 211, 153, 0.3)',
+                        color: '#34d399',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      📥 Baixar Planilha Base Unificada ({iescolarCapturedScans.length} {iescolarCapturedScans.length > 1 ? 'abas' : 'aba'} · .xlsx)
+                    </button>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <>
+                {/* Banner do Agente ChatGPT Especialista (SIAGE) */}
+                <div
+                  style={{
+                    background: 'linear-gradient(135deg, rgba(16, 185, 129, 0.12) 0%, rgba(59, 130, 246, 0.12) 100%)',
+                    border: '1px solid rgba(52, 211, 153, 0.3)',
+                    borderRadius: '8px',
+                    padding: '10px 12px',
+                    marginBottom: '10px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                  }}
+                >
+                  <div>
+                    <strong style={{ fontSize: '12px', color: '#f4f4f5', display: 'flex', alignItems: 'center', gap: '5px' }}>
+                      <span>🤖</span> Gerar Plano Anual no ChatGPT
+                    </strong>
+                    <span style={{ fontSize: '10px', color: '#a1a1aa' }}>
+                      Abre o ChatGPT com o prompt e turmas já preenchidos
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn-primary"
+                    onClick={handleOpenChatGptWithPrompt}
+                    style={{
+                      fontSize: '11px',
+                      padding: '6px 12px',
+                      whiteSpace: 'nowrap',
+                      cursor: 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '4px',
+                    }}
+                  >
+                    {promptCopied ? '✅ Abrindo...' : '⚡ Abrir ChatGPT ↗'}
+                  </button>
+                </div>
+
+                {/* Botão Baixar Modelo Padrão (SIAGE) */}
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  style={{
+                    width: '100%',
+                    fontSize: '11px',
+                    padding: '7px 10px',
+                    marginBottom: '8px',
+                    background: 'rgba(56, 189, 248, 0.1)',
+                    borderColor: 'rgba(56, 189, 248, 0.3)',
+                    color: '#38bdf8',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: '6px',
+                    cursor: 'pointer',
+                  }}
+                  onClick={downloadTemplateExcel}
+                >
+                  <span>📥</span> Baixar Modelo Oficial de Excel (.xlsx)
+                </button>
+              </>
+            )}
 
             <div style={{ display: 'flex', gap: '8px', marginBottom: '8px' }}>
               <label
@@ -1571,7 +1917,13 @@ Data; Objetos de Conhecimento; Metodologia; Observações
       {/* Footer / Configuração de Senha */}
       <div className="footer" style={{ flexDirection: 'column', gap: '6px', alignItems: 'stretch' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '11px', color: '#a1a1aa' }}>
-          <span>{currentPlatform === 'iescolar' ? 'Marizópolis — iEscolar Online' : 'Rede Estadual PB — SIAGE'}</span>
+          <span>
+            {currentPlatform === 'iescolar'
+              ? 'Marizópolis — iEscolar Online'
+              : currentPlatform === 'siage'
+              ? 'Rede Estadual PB — SIAGE'
+              : (detectedHost ? `Aba atual: ${detectedHost}` : 'Abra o SIAGE ou iEscolar')}
+          </span>
           <span>Modo Extensão Ativo</span>
         </div>
         {currentPlatform === 'siage' && (

@@ -14,6 +14,16 @@ import {
   findConteudoEditorElements,
   findEditorBlockByLabel,
   setEditorValueByElements,
+  matchIescolarMethodologyLabels,
+  parseCalendarMonthYear,
+  getRecommendedIescolarSheetName,
+  buildIescolarAiPrompt,
+  extractRegisteredDatesFromTableRows,
+  findIescolarSaveButton,
+  reconcileInFlightBatchDate,
+  decideBatchRetryOutcome,
+  isChromaticBackgroundColor,
+  buildMultiDiaryIescolarAiPrompt,
 } from '../extension/utils/iescolar-driver.ts';
 
 console.log('--- INICIANDO TESTES DO DRIVER IESCOLAR (DADOS FICTÍCIOS) ---');
@@ -526,5 +536,246 @@ assert.strictEqual(editor3Textarea.value, '', 'Editor de BNCC deve permanecer in
 assert.strictEqual(editor3Iframe.contentDocument?.body?.innerHTML, '', 'Iframe de BNCC deve permanecer inalterado');
 
 console.log('✅ [TEST 16] Preenchimento isolado confirmado: Conteúdo atualizado e os demais 3 editores preservados intactos!');
+
+// 17. Regressão: Label sem CKEditor próprio (ex: HABILIDADES BNCC em seção/select) NÃO pode capturar o CKEditor de CONTEÚDO
+const singleConteudoTa = createMockNode('textarea', { id: 'formRegistroAula:j_idt99:0:editor', value: '' });
+const singleConteudoIframe = createMockNode('iframe', { className: 'cke_wysiwyg_frame', isIframe: true });
+const singleConteudoBlock = createMockNode('div', {}, [
+  createMockNode('label', { textContent: 'CONTEÚDO' }),
+  singleConteudoTa,
+  createMockNode('div', { className: 'cke' }, [singleConteudoIframe]),
+]);
+const nonEditorBnccBlock = createMockNode('div', {}, [
+  createMockNode('label', { textContent: 'HABILIDADES BNCC' }),
+  createMockNode('div', {}, [createMockNode('span', { textContent: 'Selecione a habilidade' })]),
+]);
+const wrapperDiv = createMockNode('div', {}, [singleConteudoBlock, nonEditorBnccBlock]);
+const formSingleEditor = createMockNode('form', { id: 'formRegistroAula' }, [wrapperDiv]);
+
+const foundSingleConteudo = findConteudoEditorElements(formSingleEditor);
+assert.strictEqual(foundSingleConteudo.textareaId, 'formRegistroAula:j_idt99:0:editor', 'Deve localizar o único editor de CONTEÚDO');
+
+const wrongBnccLookup = findEditorBlockByLabel(['HABILIDADES BNCC', 'BNCC', 'HABILIDADES'], formSingleEditor);
+assert.strictEqual(wrongBnccLookup.textarea, null, 'HABILIDADES BNCC sem CKEditor próprio NÃO pode capturar o textarea de CONTEÚDO');
+assert.strictEqual(wrongBnccLookup.iframe, null, 'HABILIDADES BNCC sem CKEditor próprio NÃO pode capturar o iframe de CONTEÚDO');
+console.log('✅ [TEST 17] Regressão protegida: campo BNCC sem editor próprio não captura nem sobrescreve o CKEditor de CONTEÚDO!');
+
+// 18. Variações de rótulo de Conteúdo (ex: "OBJETOS DE CONHECIMENTO" no plural)
+const pluralTa = createMockNode('textarea', { id: 'formRegistroAula:plural', value: '' });
+const pluralIframe = createMockNode('iframe', { className: 'cke_wysiwyg_frame', isIframe: true });
+const pluralForm = createMockNode('form', { id: 'formRegistroAula' }, [
+  createMockNode('div', {}, [
+    createMockNode('label', { textContent: 'OBJETOS DE CONHECIMENTO' }),
+    pluralTa,
+    createMockNode('div', { className: 'cke' }, [pluralIframe]),
+  ]),
+]);
+const foundPlural = findConteudoEditorElements(pluralForm);
+assert.strictEqual(foundPlural.textareaId, 'formRegistroAula:plural', 'Deve reconhecer label "OBJETOS DE CONHECIMENTO"');
+console.log('✅ [TEST 18] Variação "OBJETOS DE CONHECIMENTO" localizada corretamente!');
+
+// 19. Mapeamento de Metodologias para os 22 checkboxes reais do iEscolar Online
+const realIescolarMetLabels = [
+  'Apresentação Cultural sobre temática em estudo',
+  'Atividades de fixação de aprendizagem',
+  'Atividades de verificação de aprendizagem',
+  'Aula de campo sobre conteúdos interdisciplinares',
+  'Aula expositiva e/ou dialogada',
+  'Debates, considerando a participação do aluno, suas críticas',
+  'Elaboração de material concreto sobre a temática abordada',
+  'Feira de Conhecimentos (Ciências, Cultura, Linguagens)',
+  'Gincana e/ou Jogo lúdico e interativo',
+  'Júri simulado e/ou esquete e/ou teatro sobre temáticas em estudo',
+  'Leitura de textos de gênero e temas diversos em sala ou na biblioteca',
+  'NOA - Novas Oportunidades de Aprendizagem (revisão)',
+  'Oficinas sobre o conteúdo abordado na aula',
+  'Palestra e/ou mesa redonda e/ou entrevista',
+  'Pesquisa em laboratório ou dispositivos móveis utilizando de',
+  'Projeto de pesquisa- tema gerador',
+  'Práticas esportivas envolvendo temática de estudo',
+  'Práticas laboratoriais- (Robótica, Matemática ou Ciências)',
+  'Sarau Literário',
+  'Seminários sobre temáticas em estudo',
+  'Utilização de plataforma digital',
+  'Utilização de recursos áudios visuais (Documentos, Música. D',
+];
+
+const metMatch1 = matchIescolarMethodologyLabels('Aula expositiva dialogada e sondagem diagnóstica oral', realIescolarMetLabels);
+assert(metMatch1.includes('Aula expositiva e/ou dialogada'), 'Deve marcar Aula expositiva e/ou dialogada');
+assert(metMatch1.includes('Atividades de verificação de aprendizagem'), 'Deve marcar Atividades de verificação de aprendizagem');
+
+const metMatch2 = matchIescolarMethodologyLabels('Oficina prática de construção de sequências lógicas e exercícios de fixação', realIescolarMetLabels);
+assert(metMatch2.includes('Oficinas sobre o conteúdo abordado na aula'), 'Deve marcar Oficinas');
+assert(metMatch2.includes('Atividades de fixação de aprendizagem'), 'Deve marcar Atividades de fixação');
+console.log(`✅ [TEST 19] Mapeamento de metodologias reais validado (${metMatch1.length} + ${metMatch2.length} opções casadas)!`);
+
+// 20. Parser de cabeçalho colado do calendário PrimeFaces ("Março2026")
+const parsedHeader = parseCalendarMonthYear('Março2026');
+assert.deepStrictEqual(parsedHeader, { month: 2, year: 2026 }, 'Deve extrair Março (2) e 2026 de "Março2026"');
+const parsedHeaderSelect = parseCalendarMonthYear('', '11', '2026');
+assert.deepStrictEqual(parsedHeaderSelect, { month: 11, year: 2026 }, 'Deve extrair Dezembro (11) de valor numérico de <select>');
+console.log('✅ [TEST 20] Parser de cabeçalho "Março2026" e <select> do calendário validado!');
+
+// 21. Nome recomendado de aba Excel (<= 31 caracteres, preservando ciclo romano)
+const recSheetPc = getRecommendedIescolarSheetName({
+  serie: 'CICLO IV',
+  ciclo: 'IV',
+  turma: 'UNICA',
+  turno: 'NOITE',
+  disciplina: 'PENSAMENTO COMPUTACIONAL',
+  label: 'PENSAMENTO COMPUTACIONAL • CICLO IV',
+});
+assert(recSheetPc.length <= 31, 'Nome da aba Excel deve ter no máximo 31 caracteres');
+assert(recSheetPc.endsWith(' - IV'), `Nome da aba deve preservar o ciclo romano (" - IV"), obtido: "${recSheetPc}"`);
+console.log(`✅ [TEST 21] Nome recomendado de aba Excel: "${recSheetPc}" (${recSheetPc.length} chars)`);
+
+// 22. Geração de Prompt para ChatGPT e Gemini usando datas reais do calendário
+const mockScan = {
+  success: true,
+  diary: {
+    serie: 'CICLO IV',
+    ciclo: 'IV',
+    turma: 'UNICA',
+    turno: 'NOITE',
+    disciplina: 'PENSAMENTO COMPUTACIONAL',
+    label: 'PENSAMENTO COMPUTACIONAL • CICLO IV • Turma Única • NOITE',
+  },
+  recommendedSheetName: recSheetPc,
+  year: 2026,
+  dates: [
+    { date: '10/03/2026', isoDate: '2026-03-10', weekday: 'Terça-feira', alreadyRegistered: false, isFuture: false },
+    { date: '17/03/2026', isoDate: '2026-03-17', weekday: 'Terça-feira', alreadyRegistered: false, isFuture: false },
+    { date: '24/03/2026', isoDate: '2026-03-24', weekday: 'Terça-feira', alreadyRegistered: false, isFuture: false },
+    { date: '31/03/2026', isoDate: '2026-03-31', weekday: 'Terça-feira', alreadyRegistered: false, isFuture: false },
+  ],
+  pendingDates: [
+    { date: '10/03/2026', isoDate: '2026-03-10', weekday: 'Terça-feira', alreadyRegistered: false, isFuture: false },
+    { date: '17/03/2026', isoDate: '2026-03-17', weekday: 'Terça-feira', alreadyRegistered: false, isFuture: false },
+  ],
+  registeredDates: [],
+  futureDates: [],
+};
+
+const promptGpt = buildIescolarAiPrompt(mockScan, { lessonsPerDay: 2, targetAi: 'chatgpt' });
+assert(promptGpt.includes('10/03/2026 (Terça-feira)'), 'Prompt ChatGPT deve listar as datas reais');
+assert(promptGpt.includes('2 aulas geminadas'), 'Prompt ChatGPT deve instruir sobre aulas geminadas');
+assert(promptGpt.includes('Python'), 'Prompt ChatGPT deve pedir geração de .xlsx via Python');
+
+const promptGemini = buildIescolarAiPrompt(mockScan, { lessonsPerDay: 1, targetAi: 'gemini', onlyPending: true });
+assert(promptGemini.includes('10/03/2026 (Terça-feira)'), 'Prompt Gemini deve incluir datas pendentes');
+assert(!promptGemini.includes('31/03/2026'), 'Prompt Gemini com onlyPending deve omitir datas fora de pendingDates');
+assert(promptGemini.includes('Google Planilhas'), 'Prompt Gemini deve instruir exportação/cópia compatível com Gemini');
+console.log('✅ [TEST 22] Prompts ChatGPT e Gemini com datas reais do calendário validados!');
+
+// 23. Extração exata da coluna "Data Aula" em #dataTableRegistroAula (sem confundir com "Data Registro")
+const extractedFromRealTable = extractRegisteredDatesFromTableRows(
+  ['Data Registro', 'Data Aula', 'Aula', 'Professor', 'Ações'],
+  [
+    ['08/12/2026 16:00', '17/03/2026', 'Turno: NOITE Aula 5 - PENSAMENTO COMPUTACIONAL', 'PROFESSOR TESTE', ''],
+    ['08/12/2026 16:00', '10/03/2026', 'Turno: NOITE Aula 5 - PENSAMENTO COMPUTACIONAL', 'PROFESSOR TESTE', ''],
+  ]
+);
+assert(extractedFromRealTable.has('10/03/2026'), 'Deve detectar 10/03/2026 da coluna Data Aula');
+assert(extractedFromRealTable.has('17/03/2026'), 'Deve detectar 17/03/2026 da coluna Data Aula');
+assert(!extractedFromRealTable.has('08/12/2026'), 'NÃO deve confundir Data Registro (08/12/2026 16:00) com Data Aula');
+console.log('✅ [TEST 23] Tabela #dataTableRegistroAula lê apenas Data Aula (10/03 e 17/03) ignorando Data Registro (08/12)!');
+
+// 24. Localização exata do botão Salvar oficial (formRegistroAula:j_idt157 .button-geral-verde)
+const realSaveLink = createMockNode('a', {
+  id: 'formRegistroAula:j_idt157',
+  className: 'ui-commandlink ui-widget button-geral-verde',
+  textContent: 'Salvar',
+});
+const mockSaveForm = createMockNode('form', { id: 'formRegistroAula' }, [
+  createMockNode('a', { id: 'formRegistroAula:j_idt132', className: 'ui-commandlink ui-widget ui-button-success', textContent: 'NÃO' }),
+  createMockNode('a', { id: 'formRegistroAula:j_idt133', className: 'ui-commandlink ui-widget ui-button-success', textContent: 'SIM' }),
+  createMockNode('a', { id: 'cke_27', className: 'cke_button cke_button__bold', textContent: 'Negrito' }),
+  realSaveLink,
+]);
+const foundSaveBtn = findIescolarSaveButton(mockSaveForm);
+assert.strictEqual(foundSaveBtn, realSaveLink, 'Deve localizar exatamente o botão verde Salvar (formRegistroAula:j_idt157)');
+console.log(`✅ [TEST 24] Botão oficial Salvar localizado com precisão (ID: ${foundSaveBtn?.id})!`);
+
+// 25. Reconciliação de aula "em voo" após recarregamento completo da página pelo iEscolar
+const mockQueue = {
+  active: true,
+  diaryKey: 'pensamento-computacional-ciclo-iv',
+  diary: { label: 'PENSAMENTO COMPUTACIONAL • CICLO IV' },
+  total: 3,
+  processedCount: 1,
+  savedCount: 0,
+  skippedCount: 0,
+  failCount: 0,
+  consecutiveFailures: 0,
+  pendingGroups: [],
+  inFlightDate: '10/03/2026',
+  logs: [],
+  startedAt: Date.now(),
+};
+const recOk = reconcileInFlightBatchDate(mockQueue, new Set(['10/03/2026']), { hasError: false, hasSuccess: false, messages: [] });
+assert.strictEqual(recOk.status, 'saved', 'Deve confirmar salvamento quando a data aparece na tabela após reload');
+assert.strictEqual(recOk.confirmedDate, '10/03/2026');
+
+const recErr = reconcileInFlightBatchDate(mockQueue, new Set(), { hasError: true, hasSuccess: false, messages: ['Campo obrigatório'] });
+assert.strictEqual(recErr.status, 'error', 'Deve sinalizar erro se o Growl retornar mensagem de erro após reload');
+console.log('✅ [TEST 25] Reconciliação de lote resiliente a recarregamento de página validada!');
+
+// 26. Política de reenvio automático: até 3 tentativas antes de pular para a próxima aula
+const retry1 = decideBatchRetryOutcome(0); // 1ª tentativa falhou -> tenta 2ª
+assert.strictEqual(retry1.shouldRetry, true);
+assert.strictEqual(retry1.nextAttempt, 1);
+
+const retry2 = decideBatchRetryOutcome(1); // 2ª tentativa falhou -> tenta 3ª
+assert.strictEqual(retry2.shouldRetry, true);
+assert.strictEqual(retry2.nextAttempt, 2);
+
+const retry3 = decideBatchRetryOutcome(2); // 3ª tentativa falhou -> pula para próxima
+assert.strictEqual(retry3.shouldRetry, false);
+assert.strictEqual(retry3.nextAttempt, 3);
+console.log('✅ [TEST 26] Reenvio automático de até 3 tentativas por aula validado!');
+
+// 27. Confirmação estrita (sem falso positivo quando ausente na tabela) + detecção do círculo azul do calendário
+const recUnconfirmed = reconcileInFlightBatchDate(mockQueue, new Set(), { hasError: false, hasSuccess: false, messages: [] });
+assert.strictEqual(recUnconfirmed.status, 'error', 'Sem confirmação na tabela nem Growl de sucesso, NÃO pode marcar como salva');
+assert.strictEqual(isChromaticBackgroundColor('rgb(126, 200, 242)'), true, 'Círculo azul claro deve ser detectado como registrado');
+assert.strictEqual(isChromaticBackgroundColor('rgb(255, 255, 255)'), false, 'Fundo branco (dia não registrado) deve retornar false');
+assert.strictEqual(isChromaticBackgroundColor('rgba(0, 0, 0, 0)'), false, 'Fundo transparente deve retornar false');
+assert.strictEqual(isChromaticBackgroundColor('rgb(240, 240, 240)'), false, 'Cinza neutro da célula deve retornar false');
+console.log('✅ [TEST 27] Confirmação estrita + detecção do círculo azul de dias registrados validada!');
+
+// 28. Prompt multi-diários com quantidade variável de aulas por dia da semana (ex: Qua = 2 aulas, Qui = 3 aulas)
+const mockMatScan = {
+  success: true,
+  diary: {
+    serie: 'CICLO IV',
+    ciclo: 'IV',
+    turma: 'UNICA',
+    turno: 'NOITE',
+    disciplina: 'LINGUAGEM MATEMÁTICA',
+    label: 'LINGUAGEM MATEMÁTICA • CICLO IV • Turma Única • NOITE',
+  },
+  recommendedSheetName: 'Linguagem Matemática - IV',
+  year: 2026,
+  dates: [
+    { date: '02/12/2026', isoDate: '2026-12-02', weekday: 'Quarta-feira', weekdayIndex: 3, lessonsCount: 2, alreadyRegistered: false, isFuture: false },
+    { date: '03/12/2026', isoDate: '2026-12-03', weekday: 'Quinta-feira', weekdayIndex: 4, lessonsCount: 3, alreadyRegistered: false, isFuture: false },
+  ],
+  pendingDates: [
+    { date: '02/12/2026', isoDate: '2026-12-02', weekday: 'Quarta-feira', weekdayIndex: 3, lessonsCount: 2, alreadyRegistered: false, isFuture: false },
+    { date: '03/12/2026', isoDate: '2026-12-03', weekday: 'Quinta-feira', weekdayIndex: 4, lessonsCount: 3, alreadyRegistered: false, isFuture: false },
+  ],
+  registeredDates: [],
+  futureDates: [],
+  weekdayLessonsMap: { 3: 2, 4: 3 },
+  weekdayLessonsSummary: 'Qua: 2 aulas · Qui: 3 aulas',
+};
+
+const multiPrompt = buildMultiDiaryIescolarAiPrompt([mockScan, mockMatScan], { targetAi: 'chatgpt' });
+assert(multiPrompt.includes('DIÁRIO 1: Pensamento Computacional - IV'), 'Deve incluir o Diário 1');
+assert(multiPrompt.includes('DIÁRIO 2: Linguagem Matemática - IV'), 'Deve incluir o Diário 2');
+assert(multiPrompt.includes('02/12/2026 (Quarta-feira) — 2 aulas'), 'Deve informar 2 aulas na quarta');
+assert(multiPrompt.includes('03/12/2026 (Quinta-feira) — 3 aulas'), 'Deve informar 3 aulas na quinta');
+assert(multiPrompt.includes('Planejamento_iEscolar_2_Diarios.xlsx'), 'Deve pedir um único Excel com 2 abas');
+console.log('✅ [TEST 28] Prompt multi-diários com tempos reais (Qua: 2 aulas · Qui: 3 aulas) validado!');
 
 console.log('--- TODOS OS TESTES PASSARAM COM SUCESSO! ---');

@@ -1,8 +1,8 @@
-# Política de Privacidade — Professor Sync (Assistente SIAGE)
+# Política de Privacidade — Professor Sync (SIAGE & iEscolar)
 
-**Última atualização:** Outubro de 2026
+**Última atualização:** Dezembro de 2026
 
-O **Professor Sync** é uma extensão de navegador desenvolvida para auxiliar professores da Rede Estadual de Educação da Paraíba na gestão e preenchimento ágil do diário de classe no sistema oficial SIAGE (`professor.see.pb.gov.br`).
+O **Professor Sync** é uma extensão de navegador desenvolvida para auxiliar professores na gestão e preenchimento ágil do diário de classe nos portais oficiais **SIAGE PB** (`professor.see.pb.gov.br`) e **iEscolar Online** (`*.iescolaronline.com.br`).
 
 A sua privacidade e a segurança dos seus dados pedagógicos são nossas prioridades fundamentais.
 
@@ -18,7 +18,7 @@ A sua privacidade e a segurança dos seus dados pedagógicos são nossas priorid
 As permissões solicitadas pela extensão têm propósitos exclusivamente operacionais:
 * **`storage`:** Permite salvar localmente no navegador do professor o plano de aulas importado via planilha Excel (.xlsx) e suas configurações personalizadas.
 * **`activeTab`:** Permite que a extensão se comunique com a aba ativa do navegador para identificar a turma atual e preencher os registros quando acionada pelo professor.
-* **Acesso aos Hosts (`professor.see.pb.gov.br` e `api.esaber-professor.see.pb.gov.br`):** Permite ler as informações da turma selecionada e salvar os registros diretamente no sistema oficial da Secretaria de Educação da Paraíba.
+* **Acesso aos Hosts (`professor.see.pb.gov.br`, `api.esaber-professor.see.pb.gov.br` e `*.iescolaronline.com.br`):** Permite ler as informações da turma/diário selecionado, consultar o calendário letivo e salvar os registros diretamente nos sistemas oficiais do SIAGE PB e do iEscolar Online.
 
 ---
 
@@ -29,7 +29,7 @@ As permissões solicitadas pela extensão têm propósitos exclusivamente operac
 ---
 
 ### 4. Segurança
-Toda a comunicação com o sistema SIAGE ocorre exclusivamente através de conexões seguras criptografadas (HTTPS/TLS) diretamente entre o navegador do professor e os servidores oficiais do Governo do Estado da Paraíba.
+Toda a comunicação com os portais SIAGE e iEscolar Online ocorre exclusivamente através de conexões seguras criptografadas (HTTPS/TLS) diretamente entre o navegador do professor e os servidores oficiais dos respectivos sistemas educacionais.
 
 ---
 

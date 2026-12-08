@@ -9,6 +9,7 @@ export interface ParsedLessonRow {
   observations?: string;
   bncc?: string;
   recursosDidaticos?: string;
+  atividade?: string;
 }
 
 export interface ParsedWorkbookSheet {
@@ -163,6 +164,7 @@ export function parseXLSXBuffer(arrayBuffer: ArrayBuffer): ParsedWorkbookSheet[]
       let aulaNumIdx = -1;
       let bnccIdx = -1;
       let recursosIdx = -1;
+      let atividadeIdx = -1;
 
       header.forEach((c, idx) => {
         const s = String(c || '').toLowerCase().trim();
@@ -181,6 +183,8 @@ export function parseXLSXBuffer(arrayBuffer: ArrayBuffer): ParsedWorkbookSheet[]
           bnccIdx = idx;
         } else if (s.includes('recurso') || s.includes('material') || s.includes('didatico') || s.includes('didático')) {
           recursosIdx = idx;
+        } else if (s.includes('atividade')) {
+          atividadeIdx = idx;
         } else if (s.includes('objeto') && (s.includes('ministrado') || s.includes('real'))) {
           topicRealIdx = idx;
         } else if (s.includes('objeto') && (s.includes('previsto') || s.includes('siage'))) {
@@ -274,6 +278,7 @@ export function parseXLSXBuffer(arrayBuffer: ArrayBuffer): ParsedWorkbookSheet[]
         const obs = obsIdx !== -1 && r[obsIdx] ? String(r[obsIdx]).trim() : undefined;
         const bncc = bnccIdx !== -1 && r[bnccIdx] ? String(r[bnccIdx]).trim() : undefined;
         const recursos = recursosIdx !== -1 && r[recursosIdx] ? String(r[recursosIdx]).trim() : undefined;
+        const atividade = atividadeIdx !== -1 && r[atividadeIdx] ? String(r[atividadeIdx]).trim() : undefined;
 
         lessons.push({
           number: lessons.length + 1,
@@ -283,6 +288,7 @@ export function parseXLSXBuffer(arrayBuffer: ArrayBuffer): ParsedWorkbookSheet[]
           observations: obs,
           bncc,
           recursosDidaticos: recursos,
+          atividade,
         });
       }
 
@@ -459,6 +465,177 @@ export function downloadTemplateExcel(): void {
   const a = document.createElement('a');
   a.href = url;
   a.download = 'Modelo_Plano_de_Aulas_SIAGE.xlsx';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+/**
+ * Gera e realiza o download de uma planilha Excel (.xlsx) base para o iEscolar Online,
+ * já preenchida com as datas reais habilitadas capturadas do calendário do diário.
+ */
+export function downloadIescolarCalendarTemplateExcel(params: {
+  sheetName: string;
+  fileName?: string;
+  dates: Array<{ date: string; weekday?: string; alreadyRegistered?: boolean }>;
+  lessonsPerDay?: number;
+}): void {
+  const wb = XLSX.utils.book_new();
+  const safeSheetName = (params.sheetName || 'Diário iEscolar')
+    .replace(/[\\/?*[\]:]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 31);
+
+  const perDay = Math.max(1, Math.min(4, params.lessonsPerDay || 1));
+  const rows: any[][] = [
+    [
+      'Aula',
+      'Data',
+      'Conteúdo (Objeto de Conhecimento)',
+      'Metodologia',
+      'Recursos Didáticos',
+      'Habilidades BNCC',
+      'Observações',
+    ],
+  ];
+
+  let aulaCounter = 1;
+  for (const item of params.dates) {
+    for (let k = 0; k < perDay; k++) {
+      rows.push([
+        aulaCounter++,
+        item.date,
+        '',
+        'Aula expositiva e/ou dialogada',
+        'Quadro branco, marcador e atividade impressa',
+        '',
+        item.alreadyRegistered
+          ? 'Já possui registro no diário'
+          : perDay > 1
+          ? `Aula geminada (${k + 1}/${perDay})${item.weekday ? ` · ${item.weekday}` : ''}`
+          : item.weekday || '',
+      ]);
+    }
+  }
+
+  const ws = XLSX.utils.aoa_to_sheet(rows);
+  ws['!cols'] = [
+    { wch: 8 },
+    { wch: 14 },
+    { wch: 58 },
+    { wch: 42 },
+    { wch: 36 },
+    { wch: 20 },
+    { wch: 30 },
+  ];
+
+  XLSX.utils.book_append_sheet(wb, ws, safeSheetName || 'Diario iEscolar');
+
+  const wbout = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+  const blob = new Blob([wbout], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = params.fileName || `Planilha_Base_iEscolar_${safeSheetName.replace(/\s+/g, '_')}.xlsx`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+/**
+ * Gera e realiza o download de UMA ÚNICA planilha Excel (.xlsx) contendo múltiplas abas
+ * (uma aba para cada diário capturado do iEscolar), respeitando a quantidade exata de aulas
+ * de cada dia da semana (ex: 2 aulas na quarta, 3 aulas na quinta).
+ */
+export function downloadMultiDiaryIescolarTemplateExcel(
+  diaries: Array<{
+    sheetName: string;
+    dates: Array<{
+      date: string;
+      weekday?: string;
+      lessonsCount?: number;
+      alreadyRegistered?: boolean;
+    }>;
+  }>
+): void {
+  const wb = XLSX.utils.book_new();
+  const usedNames = new Set<string>();
+
+  for (const diary of diaries) {
+    let safeName = (diary.sheetName || 'Diário iEscolar')
+      .replace(/[\\/?*[\]:]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 31);
+    if (!safeName) safeName = 'Diario';
+    if (usedNames.has(safeName)) {
+      let n = 2;
+      while (usedNames.has(`${safeName.slice(0, 28)} ${n}`)) n++;
+      safeName = `${safeName.slice(0, 28)} ${n}`;
+    }
+    usedNames.add(safeName);
+
+    const rows: any[][] = [
+      [
+        'Aula',
+        'Data',
+        'Conteúdo (Objeto de Conhecimento)',
+        'Metodologia',
+        'Recursos Didáticos',
+        'Habilidades BNCC',
+        'Observações',
+      ],
+    ];
+
+    let aulaCounter = 1;
+    for (const item of diary.dates) {
+      const perDay = Math.max(1, Math.min(6, item.lessonsCount || 1));
+      for (let k = 0; k < perDay; k++) {
+        rows.push([
+          aulaCounter++,
+          item.date,
+          '',
+          'Aula expositiva e/ou dialogada',
+          'Quadro branco, marcador e atividade impressa',
+          '',
+          item.alreadyRegistered
+            ? 'Já possui registro no diário'
+            : perDay > 1
+            ? `Aula geminada (${k + 1}/${perDay})${item.weekday ? ` · ${item.weekday}` : ''}`
+            : item.weekday || '',
+        ]);
+      }
+    }
+
+    const ws = XLSX.utils.aoa_to_sheet(rows);
+    ws['!cols'] = [
+      { wch: 8 },
+      { wch: 14 },
+      { wch: 58 },
+      { wch: 42 },
+      { wch: 36 },
+      { wch: 20 },
+      { wch: 30 },
+    ];
+    XLSX.utils.book_append_sheet(wb, ws, safeName);
+  }
+
+  const wbout = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+  const blob = new Blob([wbout], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download =
+    diaries.length > 1
+      ? `Planilha_Completa_iEscolar_${diaries.length}_Diarios.xlsx`
+      : `Planilha_Base_iEscolar_${(diaries[0]?.sheetName || 'Diario').replace(/\s+/g, '_')}.xlsx`;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);

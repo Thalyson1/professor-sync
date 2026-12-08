@@ -72,6 +72,7 @@ export interface IescolarPreviewGroup {
   combinedObservations?: string;
   combinedBncc?: string;
   combinedRecursos?: string;
+  combinedAtividade?: string;
   status: IescolarPreviewStatus;
   statusReason: string;
   unmappedFields: string[];
@@ -180,6 +181,23 @@ export function detectIescolarDiaryInfo(sourceText?: string): IescolarDiaryInfo 
   let headers = '';
 
   if (typeof document !== 'undefined' && document.body) {
+    // Leitura direta dos pares oficiais do cabeçalho do iEscolar (label.output-sup + label.output-inf)
+    if (!sourceText) {
+      const supLabels = Array.from(document.querySelectorAll<HTMLElement>('label.output-sup'));
+      for (const sup of supLabels) {
+        const key = normalizeText(sup.textContent || '');
+        const inf = sup.nextElementSibling?.classList.contains('output-inf')
+          ? sup.nextElementSibling
+          : sup.parentElement?.querySelector<HTMLElement>('label.output-inf');
+        const val = (inf?.textContent || '').trim();
+        if (!val) continue;
+        if (!serie && (key.includes('serie') || key.includes('ciclo') || key.includes('etapa'))) serie = val;
+        else if (!turma && key.includes('turma')) turma = val;
+        else if (!turno && key.includes('turno')) turno = val;
+        else if (!disciplina && (key.includes('disciplina') || key.includes('componente'))) disciplina = val;
+      }
+    }
+
     const scopeClone = document.body.cloneNode(true) as HTMLElement;
     scopeClone.querySelectorAll('script, style, noscript').forEach(el => el.remove());
 
@@ -214,8 +232,10 @@ export function detectIescolarDiaryInfo(sourceText?: string): IescolarDiaryInfo 
   };
 
   // 2. Série / Ciclo / Etapa (ex: "CICLO IV", "CICLO III", "6º ANO")
-  serie = extractField(['Séries?', 'Series?', 'Ciclos?', 'Etapas?'], fullText)
-    || extractField(['Séries?', 'Series?', 'Ciclos?', 'Etapas?'], headers);
+  if (!serie) {
+    serie = extractField(['Séries?', 'Series?', 'Ciclos?', 'Etapas?'], fullText)
+      || extractField(['Séries?', 'Series?', 'Ciclos?', 'Etapas?'], headers);
+  }
 
   if (!serie) {
     const cicloDirect = fullText.match(/\b(CICLO\s*(?:I{1,3}|IV|V|VI|VII|VIII|IX|X|\d+))\b/i);
@@ -225,8 +245,10 @@ export function detectIescolarDiaryInfo(sourceText?: string): IescolarDiaryInfo 
   }
 
   // 3. Turma (ex: "UNICA", "6º Ano A", "Turma Única")
-  turma = extractField(['Turmas?', 'Ano\\/Turma'], fullText)
-    || extractField(['Turmas?', 'Ano\\/Turma'], headers);
+  if (!turma) {
+    turma = extractField(['Turmas?', 'Ano\\/Turma'], fullText)
+      || extractField(['Turmas?', 'Ano\\/Turma'], headers);
+  }
 
   if (!turma) {
     const turmaHeaderMatch = headers.match(/(\d[ºª°]?\s*(?:Ano|Série|Serie)\s*[A-Z]|\b\d[ºª°]?\s*[A-Z]\b)/i);
@@ -236,15 +258,19 @@ export function detectIescolarDiaryInfo(sourceText?: string): IescolarDiaryInfo 
   }
 
   // 4. Turno (ex: "NOITE", "MANHÃ", "TARDE", "MATUTINO", "VESPERTINO")
-  turno = extractField(['Turnos?'], fullText) || extractField(['Turnos?'], headers);
+  if (!turno) {
+    turno = extractField(['Turnos?'], fullText) || extractField(['Turnos?'], headers);
+  }
   if (!turno) {
     const turnoDirect = fullText.match(/\b(Manhã|Matutino|Tarde|Vespertino|Noite|Noturno|Integral)\b/i);
     if (turnoDirect) turno = turnoDirect[0].toUpperCase();
   }
 
   // 5. Disciplina / Disciplinas / Componente Curricular (ex: "LINGUAGEM MATEMÁTICA", "PENSAMENTO COMPUTACIONAL")
-  disciplina = extractField(['Disciplinas?', 'Componentes?\\s*Curriculares?'], fullText)
-    || extractField(['Disciplinas?', 'Componentes?\\s*Curriculares?'], headers);
+  if (!disciplina) {
+    disciplina = extractField(['Disciplinas?', 'Componentes?\\s*Curriculares?'], fullText)
+      || extractField(['Disciplinas?', 'Componentes?\\s*Curriculares?'], headers);
+  }
 
   // Fallback por varredura de elementos estruturados (<label>, <th>, etc.)
   if (!serie || !turma || !turno || !disciplina) {
@@ -462,6 +488,97 @@ export function findMatchingSheetForIescolar(
 }
 
 /**
+ * Extrai estritamente as datas da coluna "Data Aula" de uma tabela de registros do iEscolar,
+ * ignorando a coluna "Data Registro" (que contém data + hora de lançamento, ex: "08/12/2026 16:00").
+ */
+export function extractRegisteredDatesFromTableRows(
+  headers: string[],
+  rows: string[][]
+): Set<string> {
+  const dates = new Set<string>();
+  const normHeaders = headers.map(h => normalizeText(h));
+
+  // Identifica explicitamente a coluna "Data Aula" (e exclui "Data Registro")
+  const dataAulaIdx = normHeaders.findIndex(
+    h => h.includes('data aula') || (h.includes('data') && !h.includes('registro') && !h.includes('acao'))
+  );
+
+  for (const cells of rows) {
+    if (!cells || cells.length === 0) continue;
+    const joinedLower = cells.join(' ').toLowerCase();
+    if (joinedLower.includes('nenhum registro') || joinedLower.includes('nenhuma aula')) continue;
+
+    if (dataAulaIdx !== -1 && cells[dataAulaIdx]) {
+      const m = cells[dataAulaIdx].trim().match(/\b(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})\b/);
+      if (m) {
+        dates.add(`${m[1].padStart(2, '0')}/${m[2].padStart(2, '0')}/${m[3]}`);
+      }
+      continue;
+    }
+
+    // Fallback sem cabeçalho: prefere célula com data pura DD/MM/AAAA (sem horário HH:mm de Data Registro)
+    let matchedPure = false;
+    for (const cellText of cells) {
+      const pure = cellText.trim().match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
+      if (pure) {
+        dates.add(`${pure[1].padStart(2, '0')}/${pure[2].padStart(2, '0')}/${pure[3]}`);
+        matchedPure = true;
+      }
+    }
+
+    if (!matchedPure && cells.length >= 2) {
+      // Na tabela oficial do iEscolar, coluna 0 = Data Registro e coluna 1 = Data Aula
+      const m = cells[1].trim().match(/\b(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})\b/);
+      if (m) {
+        dates.add(`${m[1].padStart(2, '0')}/${m[2].padStart(2, '0')}/${m[3]}`);
+      }
+    }
+  }
+
+  return dates;
+}
+
+function collectRegisteredDatesFromDOMTables(): Set<string> {
+  const result = new Set<string>();
+  if (typeof document === 'undefined') return result;
+
+  const tables = new Set<HTMLTableElement>();
+  document
+    .querySelectorAll<HTMLTableElement>(
+      '#dataTableRegistroAula table, [id*="dataTableRegistroAula"] table, table[id*="dataTableRegistroAula"], .ui-datatable table, .p-datatable table'
+    )
+    .forEach(t => {
+      if (!t.classList.contains('ui-datepicker-calendar')) tables.add(t);
+    });
+
+  // Garante captura mesmo se o tbody estiver diretamente sob um table sem classe .ui-datatable
+  document
+    .querySelectorAll<HTMLTableSectionElement>('tbody[id*="dataTableRegistroAula"]')
+    .forEach(tb => {
+      const parentTable = tb.closest('table');
+      if (parentTable) tables.add(parentTable);
+    });
+
+  tables.forEach(table => {
+    const headerCells = Array.from(table.querySelectorAll('thead th')).map(th => {
+      const idHint = (th.id || '').toLowerCase();
+      if (idHint.includes('colunadataacao')) return 'Data Registro';
+      if (idHint.includes('colunadata')) return 'Data Aula';
+      return (th.textContent || '').trim();
+    });
+
+    const bodyRows = Array.from(table.querySelectorAll('tbody tr'))
+      .filter(tr => !tr.classList.contains('ui-datatable-empty-message'))
+      .map(tr => Array.from(tr.querySelectorAll('td')).map(td => (td.textContent || '').trim()));
+
+    const found = extractRegisteredDatesFromTableRows(headerCells, bodyRows);
+    found.forEach(d => result.add(d));
+  });
+
+  return result;
+}
+
+/**
  * Inspeciona o calendário PrimeFaces e tabelas de registros da página
  * para identificar quais datas já possuem aulas gravadas.
  */
@@ -469,31 +586,36 @@ export function detectIescolarRegisteredDates(): { dates: Set<string>; uncertain
   const dates = new Set<string>();
   const uncertainDates = new Set<string>();
 
+  if (typeof document === 'undefined') {
+    return { dates, uncertainDates };
+  }
+
   // 1. Calendário PrimeFaces (.ui-datepicker-calendar ou p:calendar inline)
   const calendarCells = document.querySelectorAll<HTMLElement>(
-    '.ui-datepicker-calendar td, .p-datepicker-calendar td, table[class*="calendar"] td'
+    '#formRegistroAula .ui-datepicker-calendar td, #formRegistroAula .p-datepicker-calendar td, .ui-datepicker-calendar td, .p-datepicker-calendar td, table[class*="calendar"] td'
   );
 
   calendarCells.forEach(cell => {
+    if (cell.classList.contains('ui-datepicker-other-month') || cell.classList.contains('p-datepicker-other-month')) {
+      return;
+    }
+
     const dayLink = cell.querySelector('a, span');
     const dayText = (dayLink?.textContent || cell.textContent || '').trim();
     const dayNum = parseInt(dayText, 10);
     if (isNaN(dayNum) || dayNum < 1 || dayNum > 31) return;
 
-    // Recupera mês e ano do cabeçalho do calendário
-    const calContainer = cell.closest('.ui-datepicker, .p-datepicker, .ui-calendar');
+    // Recupera mês e ano do cabeçalho do calendário (inclui "Março2026")
+    const calContainer = cell.closest<HTMLElement>('.ui-datepicker, .p-datepicker, .ui-calendar');
     let monthIdx = -1;
     let yearNum = -1;
 
     if (calContainer) {
-      const monthEl = calContainer.querySelector('.ui-datepicker-month, .p-datepicker-month');
-      const yearEl = calContainer.querySelector('.ui-datepicker-year, .p-datepicker-year');
-      const monthText = normalizeText(monthEl?.textContent || '');
-      const yearText = (yearEl?.textContent || '').trim();
-
-      const months = ['janeiro', 'fevereiro', 'marco', 'abril', 'maio', 'junho', 'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro'];
-      monthIdx = months.findIndex(m => monthText.includes(m));
-      yearNum = parseInt(yearText, 10);
+      const headerParsed = readCalendarHeaderMonthYear(calContainer);
+      if (headerParsed) {
+        monthIdx = headerParsed.month;
+        yearNum = headerParsed.year;
+      }
     }
 
     // Se não encontrou no header, tenta atributos da célula
@@ -514,21 +636,32 @@ export function detectIescolarRegisteredDates(): { dates: Set<string>; uncertain
     const mm = String(monthIdx + 1).padStart(2, '0');
     const dateFormatted = `${dd}/${mm}/${yearNum}`;
 
-    // Sinais de aula registrada no PrimeFaces:
-    // .ui-state-highlight, .has-event, .dia-com-aula, cores de fundo ativas, ícone de check
-    const hasHighlightClass = cell.classList.contains('ui-state-highlight') ||
-      Boolean(dayLink?.classList.contains('ui-state-highlight')) ||
-      cell.classList.contains('has-event') ||
-      cell.classList.contains('p-highlight') ||
-      Boolean(cell.querySelector('.pi-check, .ui-icon-check, .fa-check, [class*="registrad"]'));
+    // Ignora destaque nativo de "hoje" ou "dia selecionado" para evitar falso positivo de aula registrada
+    const isTodayOrSelectedOnly =
+      cell.classList.contains('ui-datepicker-today') ||
+      cell.classList.contains('ui-datepicker-current-day') ||
+      Boolean(dayLink?.classList.contains('ui-state-active'));
+
+    const clsCombined = `${cell.className || ''} ${dayLink?.className || ''}`.toLowerCase();
+    const hasExplicitRegisteredClass =
+      clsCombined.includes('registrad') ||
+      clsCombined.includes('has-event') ||
+      clsCombined.includes('dia-com-aula') ||
+      clsCombined.includes('aula-registrada') ||
+      Boolean(cell.querySelector('.pi-check, .ui-icon-check, .fa-check'));
+
+    const hasHighlightClass =
+      !isTodayOrSelectedOnly &&
+      (cell.classList.contains('ui-state-highlight') ||
+        Boolean(dayLink?.classList.contains('ui-state-highlight')) ||
+        cell.classList.contains('p-highlight'));
 
     const styleBg = (cell.getAttribute('style') || '') + (dayLink?.getAttribute('style') || '');
     const hasColorIndicator = styleBg.includes('background') && !styleBg.includes('transparent');
 
-    if (hasHighlightClass || hasColorIndicator) {
+    if (hasExplicitRegisteredClass || hasHighlightClass || hasColorIndicator) {
       dates.add(dateFormatted);
     } else {
-      // Indicadores parciais para conferência (tooltip com texto de aula)
       const titleAttr = (cell.getAttribute('title') || dayLink?.getAttribute('title') || '').toLowerCase();
       if (titleAttr.includes('aula') || titleAttr.includes('registro') || titleAttr.includes('conteudo')) {
         uncertainDates.add(dateFormatted);
@@ -536,21 +669,9 @@ export function detectIescolarRegisteredDates(): { dates: Set<string>; uncertain
     }
   });
 
-  // 2. Tabela de histórico / registros (.ui-datatable)
-  const tableRows = document.querySelectorAll('.ui-datatable table tbody tr, .p-datatable tbody tr');
-  tableRows.forEach(row => {
-    const text = row.textContent || '';
-    const dateMatches = text.match(/\b(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})\b/g);
-    if (dateMatches) {
-      dateMatches.forEach(dStr => {
-        const parts = dStr.split(/[-/.]/);
-        const dd = parts[0].padStart(2, '0');
-        const mm = parts[1].padStart(2, '0');
-        const yyyy = parts[2];
-        dates.add(`${dd}/${mm}/${yyyy}`);
-      });
-    }
-  });
+  // 2. Tabela oficial de aulas registradas (#dataTableRegistroAula — somente coluna "Data Aula")
+  const tableDates = collectRegisteredDatesFromDOMTables();
+  tableDates.forEach(d => dates.add(d));
 
   return { dates, uncertainDates };
 }
@@ -615,6 +736,10 @@ export function buildIescolarPreview(
     const recList = Array.from(new Set(lessons.map(l => l.recursosDidaticos).filter(Boolean)));
     const combinedRecursos = recList.length > 0 ? recList.join('; ') : undefined;
 
+    // Atividade opcional
+    const ativList = Array.from(new Set(lessons.map(l => l.atividade).filter(Boolean)));
+    const combinedAtividade = ativList.length > 0 ? ativList.join('\n') : undefined;
+
     const unmappedFields: string[] = [];
 
     // Classificação de Status
@@ -633,8 +758,8 @@ export function buildIescolarPreview(
     } else {
       // Pronta
       status = 'pronta';
-      statusReason = quantity === 2
-        ? 'Pronta (Aulas Geminadas: 2 aulas agrupadas para preenchimento)'
+      statusReason = quantity >= 2
+        ? `Pronta (Aulas Geminadas: ${quantity} aulas agrupadas para preenchimento)`
         : 'Pronta para preenchimento';
     }
 
@@ -648,6 +773,7 @@ export function buildIescolarPreview(
       combinedObservations,
       combinedBncc,
       combinedRecursos,
+      combinedAtividade,
       status,
       statusReason,
       unmappedFields,
@@ -697,50 +823,77 @@ export interface ConteudoEditorElements {
   textareaId: string | null;
 }
 
+export interface EditorBlockExclude {
+  textareaIds?: Set<string>;
+  textareas?: Set<HTMLTextAreaElement>;
+  iframes?: Set<HTMLIFrameElement>;
+}
+
+const KNOWN_DISTINCT_EDITOR_LABELS = [
+  'conteudo',
+  'conteudos',
+  'objeto de conhecimento',
+  'objetos de conhecimento',
+  'metodologia',
+  'metodologias',
+  'recursos didaticos',
+  'recursos',
+  'habilidades bncc',
+  'habilidades',
+  'bncc',
+  'observacao',
+  'observacoes',
+  'avaliacao',
+];
+
 /**
  * Localiza no formulário (#formRegistroAula) o bloco de um editor identificado pelo texto do seu label.
- * Sobe até o div pai que contém o textarea oculto do JSF e o iframe.cke_wysiwyg_frame do CKEditor.
+ * Sobe até o div pai que contém o textarea oculto do JSF e o iframe.cke_wysiwyg_frame do CKEditor,
+ * sem nunca invadir um container compartilhado com outro campo/editor.
  */
 export function findEditorBlockByLabel(
   labelNames: string[],
-  rootElement?: HTMLElement | null
+  rootElement?: HTMLElement | null,
+  exclude?: EditorBlockExclude
 ): ConteudoEditorElements {
-  const root = rootElement || (typeof document !== 'undefined'
-    ? (document.querySelector('#formRegistroAula') || document.querySelector('form[id*="RegistroAula"]') || document.body)
+  const empty: ConteudoEditorElements = {
+    label: null,
+    container: null,
+    textarea: null,
+    iframe: null,
+    textareaId: null,
+  };
+
+  const primaryRoot = rootElement || (typeof document !== 'undefined'
+    ? (document.querySelector<HTMLElement>('#formRegistroAula') || document.querySelector<HTMLElement>('form[id*="RegistroAula"]') || document.body)
     : null);
 
-  if (!root) {
-    return { label: null, container: null, textarea: null, iframe: null, textareaId: null };
-  }
+  if (!primaryRoot) return empty;
 
-  const allElements = Array.from(root.querySelectorAll<HTMLElement>('label, div.ui-outputlabel, span.ui-outputlabel, div, span, th, strong, b'));
-  let targetLabel: HTMLElement | null = null;
-
-  for (const name of labelNames) {
-    const targetUpper = name.trim().toUpperCase();
-    const targetNorm = normalizeText(name);
-
-    for (const el of allElements) {
-      const rawText = (el.textContent || '').trim().toUpperCase();
-      const normText = normalizeText(el.textContent || '');
-
-      if (rawText === targetUpper || rawText === `${targetUpper}:` || normText === targetNorm) {
-        if (el.tagName.toLowerCase() === 'label' || el.children.length <= 1) {
-          targetLabel = el;
-          break;
-        }
-      }
+  const targetNormSet = new Set(labelNames.map(n => normalizeText(n)));
+  const otherFieldNorms = KNOWN_DISTINCT_EDITOR_LABELS.filter(lbl => {
+    for (const t of targetNormSet) {
+      if (lbl === t || lbl.includes(t) || t.includes(lbl)) return false;
     }
-    if (targetLabel) break;
-  }
+    return true;
+  });
 
-  // Fallback com startsWith
-  if (!targetLabel) {
+  const searchInRoot = (root: HTMLElement): ConteudoEditorElements => {
+    const allElements = Array.from(
+      root.querySelectorAll<HTMLElement>('label, div.ui-outputlabel, span.ui-outputlabel, div, span, th, strong, b, legend')
+    );
+    let targetLabel: HTMLElement | null = null;
+
+    // 1. Correspondência exata
     for (const name of labelNames) {
+      const targetUpper = name.trim().toUpperCase();
       const targetNorm = normalizeText(name);
+
       for (const el of allElements) {
+        const rawText = (el.textContent || '').trim().toUpperCase();
         const normText = normalizeText(el.textContent || '');
-        if (normText.startsWith(targetNorm) && normText.length <= targetNorm.length + 8) {
+
+        if (rawText === targetUpper || rawText === `${targetUpper}:` || normText === targetNorm) {
           if (el.tagName.toLowerCase() === 'label' || el.children.length <= 1) {
             targetLabel = el;
             break;
@@ -749,49 +902,110 @@ export function findEditorBlockByLabel(
       }
       if (targetLabel) break;
     }
-  }
 
-  if (!targetLabel) {
-    return { label: null, container: null, textarea: null, iframe: null, textareaId: null };
-  }
-
-  // Sobe para o div pai / container que contém o textarea oculto e o iframe do CKEditor
-  let container: HTMLElement | null = targetLabel.parentElement;
-  let textarea: HTMLTextAreaElement | null = null;
-  let iframe: HTMLIFrameElement | null = null;
-
-  let curr = container;
-  let depth = 0;
-  while (curr && depth < 6 && curr !== root) {
-    if (!textarea) textarea = curr.querySelector<HTMLTextAreaElement>('textarea');
-    if (!iframe) iframe = curr.querySelector<HTMLIFrameElement>('iframe.cke_wysiwyg_frame, iframe');
-    if (textarea && iframe) {
-      container = curr;
-      break;
+    // 2. Fallback com startsWith (ex: "CONTEÚDO PROGRAMÁTICO", "CONTEÚDO (OBRIGATÓRIO)")
+    if (!targetLabel) {
+      for (const name of labelNames) {
+        const targetNorm = normalizeText(name);
+        for (const el of allElements) {
+          const normText = normalizeText(el.textContent || '');
+          if (normText.startsWith(targetNorm) && normText.length <= targetNorm.length + 25) {
+            if (el.tagName.toLowerCase() === 'label' || el.children.length <= 1) {
+              targetLabel = el;
+              break;
+            }
+          }
+        }
+        if (targetLabel) break;
+      }
     }
-    curr = curr.parentElement;
-    depth++;
-  }
 
-  // Se o textarea está em container irmão do label
-  if (!textarea && targetLabel.parentElement) {
-    const parentContainer = targetLabel.parentElement.parentElement || targetLabel.parentElement;
-    textarea = parentContainer.querySelector<HTMLTextAreaElement>('textarea');
-    iframe = parentContainer.querySelector<HTMLIFrameElement>('iframe.cke_wysiwyg_frame, iframe');
-    if (textarea || iframe) {
-      container = parentContainer;
+    if (!targetLabel) return empty;
+
+    const isExcluded = (ta: HTMLTextAreaElement | null, fr: HTMLIFrameElement | null): boolean => {
+      if (!exclude) return false;
+      const taId = ta ? (ta.id || ta.name || null) : null;
+      if (taId && exclude.textareaIds?.has(taId)) return true;
+      if (ta && exclude.textareas?.has(ta)) return true;
+      if (fr && exclude.iframes?.has(fr)) return true;
+      return false;
+    };
+
+    const containsAnotherFieldLabel = (el: HTMLElement): boolean => {
+      const labels = Array.from(el.querySelectorAll<HTMLElement>('label, div.ui-outputlabel, span.ui-outputlabel, legend, strong, b'));
+      for (const lbl of labels) {
+        if (lbl === targetLabel) continue;
+        const norm = normalizeText(lbl.textContent || '');
+        if (!norm || norm.length > 40) continue;
+        if (otherFieldNorms.some(other => norm === other || norm.startsWith(`${other} `))) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    // Sobe até o container imediato deste campo, parando se cruzar para um ancestral compartilhado
+    let container: HTMLElement | null = null;
+    let textarea: HTMLTextAreaElement | null = null;
+    let iframe: HTMLIFrameElement | null = null;
+
+    let curr: HTMLElement | null = targetLabel.parentElement;
+    let depth = 0;
+    while (curr && depth < 4 && curr !== root) {
+      const textareas = Array.from(curr.querySelectorAll<HTMLTextAreaElement>('textarea'));
+      const iframes = Array.from(curr.querySelectorAll<HTMLIFrameElement>('iframe.cke_wysiwyg_frame, iframe'));
+
+      // Se o ancestral já engloba múltiplos editores ou o label de outro campo distinto,
+      // significa que este label NÃO possui um CKEditor próprio!
+      if (textareas.length > 1 || iframes.length > 1 || containsAnotherFieldLabel(curr)) {
+        break;
+      }
+
+      if (textareas.length === 1 || iframes.length === 1) {
+        const candidateTa = textareas[0] || null;
+        const candidateFr = iframes[0] || null;
+        if (isExcluded(candidateTa, candidateFr)) {
+          break;
+        }
+        textarea = candidateTa;
+        iframe = candidateFr;
+        container = curr;
+        if (textarea && iframe) break;
+      }
+
+      curr = curr.parentElement;
+      depth++;
     }
-  }
 
-  const textareaId = textarea ? textarea.id || textarea.name || null : null;
+    if (!textarea && !iframe) {
+      return { label: targetLabel, container: null, textarea: null, iframe: null, textareaId: null };
+    }
 
-  return {
-    label: targetLabel,
-    container,
-    textarea,
-    iframe,
-    textareaId,
+    const textareaId = textarea ? textarea.id || textarea.name || null : null;
+
+    return {
+      label: targetLabel,
+      container,
+      textarea,
+      iframe,
+      textareaId,
+    };
   };
+
+  const found = searchInRoot(primaryRoot);
+  if (found.textarea || found.iframe) {
+    return found;
+  }
+
+  // Se não encontrou dentro do formulário específico, tenta no body (ex: modal/dialog PrimeFaces)
+  if (!rootElement && typeof document !== 'undefined' && document.body && primaryRoot !== document.body) {
+    const bodyFound = searchInRoot(document.body);
+    if (bodyFound.textarea || bodyFound.iframe) {
+      return bodyFound;
+    }
+  }
+
+  return found;
 }
 
 /**
@@ -800,13 +1014,27 @@ export function findEditorBlockByLabel(
  * e o iframe.cke_wysiwyg_frame do CKEditor.
  */
 export function findConteudoEditorElements(rootElement?: HTMLElement | null): ConteudoEditorElements {
-  return findEditorBlockByLabel(['CONTEÚDO', 'CONTEUDO', 'OBJETO DE CONHECIMENTO'], rootElement);
+  return findEditorBlockByLabel(
+    [
+      'CONTEÚDO',
+      'CONTEUDO',
+      'CONTEÚDOS',
+      'CONTEUDOS',
+      'OBJETO DE CONHECIMENTO',
+      'OBJETOS DE CONHECIMENTO',
+      'CONTEÚDO MINISTRADO',
+      'CONTEÚDO PROGRAMÁTICO',
+      'CONTEÚDO DA AULA',
+    ],
+    rootElement
+  );
 }
 
 /**
- * Aguarda o formulário e o CKEditor de Conteúdo ficarem prontos após atualização AJAX do PrimeFaces
+ * Aguarda o formulário e o CKEditor de Conteúdo (incluindo o iframe montado) ficarem prontos
+ * após atualização AJAX do PrimeFaces.
  */
-export async function waitForConteudoEditorReady(timeoutMs = 4000): Promise<ConteudoEditorElements> {
+export async function waitForConteudoEditorReady(timeoutMs = 5000): Promise<ConteudoEditorElements> {
   const startTime = Date.now();
   while (Date.now() - startTime < timeoutMs) {
     if (typeof document !== 'undefined') {
@@ -815,17 +1043,15 @@ export async function waitForConteudoEditorReady(timeoutMs = 4000): Promise<Cont
       );
       if (!isAjaxLoading) {
         const elements = findConteudoEditorElements();
-        if (elements.textarea || elements.iframe) {
-          if (elements.iframe) {
-            try {
-              if (elements.iframe.contentDocument?.body) {
-                return elements;
-              }
-            } catch {
-              return elements;
+        // Aguarda preferencialmente o iframe do CKEditor terminar de montar (não retorna cedo só com o textarea)
+        if (elements.iframe) {
+          try {
+            const doc = elements.iframe.contentDocument;
+            if (doc && doc.body && (!doc.readyState || doc.readyState === 'complete')) {
+              await new Promise(r => setTimeout(r, 220));
+              return findConteudoEditorElements();
             }
-          }
-          if (elements.textarea) {
+          } catch {
             return elements;
           }
         }
@@ -913,17 +1139,32 @@ export async function setEditorValueByElements(
 export async function setConteudoInIescolarEditor(
   combinedTopic: string,
   rootElement?: HTMLElement | null
-): Promise<{ success: boolean; unmappedWarning?: string }> {
-  const elements = await waitForConteudoEditorReady(3500);
+): Promise<{ success: boolean; elements?: ConteudoEditorElements; unmappedWarning?: string }> {
+  const elements = rootElement ? findConteudoEditorElements(rootElement) : await waitForConteudoEditorReady(5000);
 
-  if (!elements.label && !elements.textarea && !elements.iframe) {
+  if (!elements.textarea && !elements.iframe) {
     return {
       success: false,
       unmappedWarning: 'Campo de Conteúdo / Objeto de Conhecimento não localizado no formulário.',
     };
   }
 
-  const filled = await setEditorValueByElements(elements, combinedTopic);
+  let filled = await setEditorValueByElements(elements, combinedTopic);
+
+  // Confirmação ativa (evita corrida quando o CKEditor termina de inicializar logo após o preenchimento)
+  if (!rootElement && typeof document !== 'undefined') {
+    await new Promise(r => setTimeout(r, 250));
+    const freshEls = findConteudoEditorElements();
+    const taStripped = (freshEls.textarea?.value || '').replace(/<[^>]+>/g, '').replace(/&nbsp;/g, '').trim();
+    let iframeStripped = '';
+    try {
+      iframeStripped = (freshEls.iframe?.contentDocument?.body?.textContent || '').trim();
+    } catch {}
+    if (!taStripped || (freshEls.iframe && !iframeStripped)) {
+      filled = await setEditorValueByElements(freshEls, combinedTopic);
+      await new Promise(r => setTimeout(r, 200));
+    }
+  }
 
   // Destaca visualmente o container do editor de conteúdo
   if (elements.container) {
@@ -935,7 +1176,540 @@ export async function setConteudoInIescolarEditor(
     }, 2500);
   }
 
-  return { success: filled };
+  return { success: filled, elements };
+}
+
+/**
+ * Mapeia o texto livre de Metodologia da planilha para as opções reais de checkbox
+ * exibidas em "METODOLOGIAS" no formulário do iEscolar Online.
+ */
+export function matchIescolarMethodologyLabels(
+  methodologyText: string,
+  availableLabels: string[]
+): string[] {
+  const norm = normalizeText(methodologyText);
+  if (!norm || availableLabels.length === 0) return [];
+
+  const matched = new Set<string>();
+
+  const rules: Array<{ keywords: string[]; labelPatterns: string[] }> = [
+    {
+      keywords: ['expositiva', 'dialogada', 'explicacao', 'exposicao', 'aula oral'],
+      labelPatterns: ['aula expositiva', 'dialogada'],
+    },
+    {
+      keywords: ['fixacao', 'exercicio', 'exercicios', 'resolucao', 'lista de problemas', 'pratica guiada', 'pratica orientada', 'pratica em duplas', 'situacoes problema', 'estudo de caso'],
+      labelPatterns: ['atividades de fixacao'],
+    },
+    {
+      keywords: ['verificacao', 'avaliacao', 'avaliativo', 'prova', 'sondagem', 'diagnostica', 'diagnostico', 'autoavaliacao', 'teste'],
+      labelPatterns: ['atividades de verificacao'],
+    },
+    {
+      keywords: ['oficina', 'oficinas'],
+      labelPatterns: ['oficinas sobre o conteudo'],
+    },
+    {
+      keywords: ['debate', 'debates', 'roda de conversa', 'roda de resolucao', 'discussao'],
+      labelPatterns: ['debates'],
+    },
+    {
+      keywords: ['revisao', 'recuperacao', 'noa', 'devolutiva', 'novas oportunidades'],
+      labelPatterns: ['noa', 'novas oportunidades'],
+    },
+    {
+      keywords: ['laboratorio', 'laboratorial', 'laboratoriais', 'robotica'],
+      labelPatterns: ['praticas laboratoriais'],
+    },
+    {
+      keywords: ['dispositivos moveis', 'celular', 'internet', 'pesquisa em laboratorio', 'pesquisa online'],
+      labelPatterns: ['pesquisa em laboratorio'],
+    },
+    {
+      keywords: ['projeto de pesquisa', 'tema gerador', 'projeto integrador'],
+      labelPatterns: ['projeto de pesquisa'],
+    },
+    {
+      keywords: ['plataforma digital', 'software', 'aplicativo', 'ambiente virtual'],
+      labelPatterns: ['utilizacao de plataforma digital'],
+    },
+    {
+      keywords: ['audiovisual', 'audios visuais', 'video', 'musica', 'documentario', 'filme', 'slide', 'datashow', 'projetor'],
+      labelPatterns: ['recursos audios visuais', 'audiovisual'],
+    },
+    {
+      keywords: ['leitura de textos', 'leitura critica', 'biblioteca', 'generos textuais'],
+      labelPatterns: ['leitura de textos'],
+    },
+    {
+      keywords: ['seminario', 'seminarios', 'apresentacao', 'socializacao'],
+      labelPatterns: ['seminarios sobre tematicas'],
+    },
+    {
+      keywords: ['material concreto', 'cartaz', 'cartazes', 'cartoes', 'fichas', 'maquete', 'trena', 'balanca'],
+      labelPatterns: ['elaboracao de material concreto'],
+    },
+    {
+      keywords: ['gincana', 'jogo', 'jogos', 'ludico', 'ludica', 'interativo', 'desplugada', 'gamificacao'],
+      labelPatterns: ['gincana', 'jogo ludico'],
+    },
+    {
+      keywords: ['palestra', 'mesa redonda', 'entrevista'],
+      labelPatterns: ['palestra'],
+    },
+    {
+      keywords: ['aula de campo', 'visita tecnica'],
+      labelPatterns: ['aula de campo'],
+    },
+    {
+      keywords: ['feira de conhecimentos', 'feira de ciencias'],
+      labelPatterns: ['feira de conhecimentos'],
+    },
+    {
+      keywords: ['juri simulado', 'teatro', 'esquete'],
+      labelPatterns: ['juri simulado'],
+    },
+    {
+      keywords: ['apresentacao cultural'],
+      labelPatterns: ['apresentacao cultural'],
+    },
+    {
+      keywords: ['esportiva', 'esportivas', 'esporte'],
+      labelPatterns: ['praticas esportivas'],
+    },
+    {
+      keywords: ['sarau'],
+      labelPatterns: ['sarau literario'],
+    },
+  ];
+
+  for (const label of availableLabels) {
+    const normLabel = normalizeText(label);
+    // 1. Casamento direto se o texto da planilha citar o próprio rótulo
+    if (normLabel.length >= 6 && norm.includes(normLabel)) {
+      matched.add(label);
+      continue;
+    }
+    // 2. Casamento pelas regras semânticas
+    for (const rule of rules) {
+      const labelMatchesRule = rule.labelPatterns.some(p => normLabel.includes(p));
+      if (!labelMatchesRule) continue;
+      if (rule.keywords.some(kw => norm.includes(kw))) {
+        matched.add(label);
+        break;
+      }
+    }
+  }
+
+  return Array.from(matched);
+}
+
+function escapeCssSelector(val: string): string {
+  if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
+    return CSS.escape(val);
+  }
+  return val.replace(/([ #;?%&,.+*~':"!^$[\]()=>|/@])/g, '\\$1');
+}
+
+function findLabelForCheckbox(input: HTMLInputElement, scope: ParentNode = document): HTMLElement | null {
+  if (input.id) {
+    const byFor = scope.querySelector<HTMLElement>(`label[for="${escapeCssSelector(input.id)}"]`);
+    if (byFor) return byFor;
+  }
+  const chkbox = input.closest('.ui-chkbox');
+  if (chkbox?.nextElementSibling?.tagName === 'LABEL') {
+    return chkbox.nextElementSibling as HTMLElement;
+  }
+  const td = input.closest('td, div');
+  const siblingTd = td?.nextElementSibling;
+  if (siblingTd) {
+    const lbl = siblingTd.querySelector<HTMLElement>('label');
+    if (lbl) return lbl;
+  }
+  return null;
+}
+
+function isPrimeFacesCheckboxDisabled(input: HTMLInputElement, scope: ParentNode = document): boolean {
+  if (input.disabled) return true;
+  const box = input.closest('.ui-chkbox')?.querySelector<HTMLElement>('.ui-chkbox-box');
+  if (box?.classList.contains('ui-state-disabled')) return true;
+  const label = findLabelForCheckbox(input, scope);
+  if (label?.classList.contains('ui-state-disabled')) return true;
+  return false;
+}
+
+function isPrimeFacesCheckboxChecked(input: HTMLInputElement): boolean {
+  if (input.checked) return true;
+  const box = input.closest('.ui-chkbox')?.querySelector<HTMLElement>('.ui-chkbox-box');
+  return Boolean(box?.classList.contains('ui-state-active'));
+}
+
+function setPrimeFacesCheckbox(input: HTMLInputElement, wantChecked: boolean, scope: ParentNode = document): boolean {
+  if (isPrimeFacesCheckboxDisabled(input, scope)) return false;
+  const isChecked = isPrimeFacesCheckboxChecked(input);
+  if (isChecked === wantChecked) return true;
+
+  const box = input.closest('.ui-chkbox')?.querySelector<HTMLElement>('.ui-chkbox-box');
+  if (box) {
+    box.click();
+    return true;
+  }
+  input.click();
+  return true;
+}
+
+async function waitForPrimeFacesAjaxIdle(timeoutMs = 2500): Promise<void> {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    const loadingCandidates = Array.from(
+      document.querySelectorAll<HTMLElement>(
+        '.ui-loading, #ajaxStatus[style*="display: block"], .ui-blockui:not([style*="display: none"]), #loading, .loading, #divLoading, [id*="loading"]'
+      )
+    );
+    const isBusy = loadingCandidates.some(el => {
+      if (el.id.startsWith('ps-iescolar')) return false;
+      const st = window.getComputedStyle ? window.getComputedStyle(el) : null;
+      if (st && (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') === 0)) {
+        return false;
+      }
+      return el.offsetParent !== null || (st?.position === 'fixed' && st?.display !== 'none');
+    });
+    if (!isBusy) return;
+    await new Promise(r => setTimeout(r, 150));
+  }
+}
+
+export interface IescolarScannedDate {
+  date: string; // DD/MM/AAAA
+  isoDate: string; // YYYY-MM-DD
+  weekday: string;
+  weekdayIndex?: number; // 0=Dom..6=Sab
+  lessonsCount?: number; // Quantidade real de tempos detectados em "* Aula(s):" para este dia
+  alreadyRegistered: boolean;
+  isFuture: boolean;
+}
+
+export interface IescolarCalendarScanResult {
+  success: boolean;
+  diary: IescolarDiaryInfo;
+  recommendedSheetName: string;
+  year: number;
+  dates: IescolarScannedDate[];
+  pendingDates: IescolarScannedDate[];
+  registeredDates: IescolarScannedDate[];
+  futureDates: IescolarScannedDate[];
+  weekdayLessonsMap?: Record<number, number>;
+  weekdayLessonsSummary?: string;
+  error?: string;
+}
+
+const PT_MONTHS = [
+  'janeiro', 'fevereiro', 'marco', 'abril', 'maio', 'junho',
+  'julho', 'agosto', 'setembro', 'outubro', 'novembro', 'dezembro',
+];
+
+const PT_MONTHS_LABEL = [
+  'Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho',
+  'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro',
+];
+
+const PT_WEEKDAYS = [
+  'Domingo', 'Segunda-feira', 'Terça-feira', 'Quarta-feira',
+  'Quinta-feira', 'Sexta-feira', 'Sábado',
+];
+
+/**
+ * Extrai mês (0..11) e ano a partir do cabeçalho do calendário PrimeFaces,
+ * inclusive formatos colados como "Março2026" ou elementos <select>.
+ */
+export function parseCalendarMonthYear(
+  titleText: string,
+  monthElValue?: string | null,
+  yearElValue?: string | null
+): { month: number; year: number } | null {
+  let month = -1;
+  let year = NaN;
+
+  if (monthElValue !== undefined && monthElValue !== null && monthElValue !== '') {
+    if (/^\d+$/.test(monthElValue.trim())) {
+      month = parseInt(monthElValue.trim(), 10);
+    } else {
+      const mNorm = normalizeText(monthElValue);
+      month = PT_MONTHS.findIndex(m => mNorm.includes(m));
+    }
+  }
+
+  if (yearElValue !== undefined && yearElValue !== null && yearElValue !== '') {
+    const yMatch = yearElValue.match(/\d{4}/);
+    if (yMatch) year = parseInt(yMatch[0], 10);
+  }
+
+  if (month === -1 || isNaN(year)) {
+    const normTitle = normalizeText(titleText || '');
+    if (month === -1) {
+      month = PT_MONTHS.findIndex(m => normTitle.includes(m));
+    }
+    if (isNaN(year)) {
+      const yMatch = (titleText || '').match(/(20\d{2})/);
+      if (yMatch) year = parseInt(yMatch[1], 10);
+    }
+  }
+
+  if (month < 0 || month > 11 || isNaN(year)) return null;
+  return { month, year };
+}
+
+function readCalendarHeaderMonthYear(cal: HTMLElement): { month: number; year: number } | null {
+  const monthEl = cal.querySelector<HTMLElement>('.ui-datepicker-month, .p-datepicker-month');
+  const yearEl = cal.querySelector<HTMLElement>('.ui-datepicker-year, .p-datepicker-year');
+  const titleEl = cal.querySelector<HTMLElement>('.ui-datepicker-title, .p-datepicker-title, .ui-datepicker-header, .p-datepicker-header');
+
+  const monthVal = monthEl
+    ? (monthEl.tagName === 'SELECT' ? (monthEl as HTMLSelectElement).value : monthEl.textContent)
+    : null;
+  const yearVal = yearEl
+    ? (yearEl.tagName === 'SELECT' ? (yearEl as HTMLSelectElement).value : yearEl.textContent)
+    : null;
+
+  return parseCalendarMonthYear(titleEl?.textContent || '', monthVal, yearVal);
+}
+
+/**
+ * Determina se uma célula <td> do calendário do iEscolar representa um dia bloqueado/sem aula.
+ */
+function isCalendarDayCellDisabled(cell: HTMLElement): boolean {
+  if (
+    cell.classList.contains('ui-datepicker-other-month') ||
+    cell.classList.contains('p-datepicker-other-month') ||
+    cell.classList.contains('ui-datepicker-unselectable') ||
+    cell.classList.contains('ui-state-disabled') ||
+    cell.classList.contains('p-disabled') ||
+    cell.getAttribute('aria-disabled') === 'true'
+  ) {
+    return true;
+  }
+
+  const inner = cell.querySelector<HTMLElement>('a, span');
+  if (!inner) return true;
+
+  if (
+    inner.classList.contains('ui-state-disabled') ||
+    inner.classList.contains('p-disabled') ||
+    inner.getAttribute('aria-disabled') === 'true'
+  ) {
+    return true;
+  }
+
+  // No jQuery UI / PrimeFaces p:calendar, dias selecionáveis são <a> e dias bloqueados são <span>
+  if (inner.tagName === 'A') {
+    return false;
+  }
+
+  // No PrimeFaces 11 p:datepicker, dias habilitados podem ser <span> com estilo/peso/cursor ativo
+  if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+    const cs = window.getComputedStyle(inner);
+    if (cs.pointerEvents === 'none') return true;
+    const opacity = parseFloat(cs.opacity || '1');
+    if (!isNaN(opacity) && opacity < 0.65) return true;
+    const weight = parseInt(cs.fontWeight || '400', 10);
+    if (cs.cursor === 'pointer' || (!isNaN(weight) && weight >= 600) || cs.fontWeight === 'bold') {
+      return false;
+    }
+  }
+
+  return inner.tagName !== 'A';
+}
+
+/**
+ * Verifica se uma cor CSS computada (rgb/rgba) é uma cor visível não-neutra
+ * (ex: o círculo azul claro usado pelo iEscolar para marcar dias com aula registrada).
+ */
+export function isChromaticBackgroundColor(bg: string): boolean {
+  if (!bg) return false;
+  const match = bg.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+  if (!match) return false;
+  const r = parseInt(match[1], 10);
+  const g = parseInt(match[2], 10);
+  const b = parseInt(match[3], 10);
+  const a = match[4] !== undefined ? parseFloat(match[4]) : 1;
+  if (a < 0.2) return false;
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  // Branco, preto ou cinzas neutros têm max - min < 25; o círculo azul/colorido do iEscolar tem >= 25
+  return max - min >= 25;
+}
+
+function isCalendarDayCellRegistered(cell: HTMLElement, dateFormatted: string, tableRegisteredDates: Set<string>): boolean {
+  if (tableRegisteredDates.has(dateFormatted)) return true;
+  const inner = cell.querySelector<HTMLElement>('a, span');
+  const cls = `${cell.className || ''} ${inner?.className || ''}`.toLowerCase();
+  const styleBg = `${cell.getAttribute('style') || ''} ${inner?.getAttribute('style') || ''}`.toLowerCase();
+
+  if (
+    cls.includes('registrad') ||
+    cls.includes('has-event') ||
+    cls.includes('dia-com-aula') ||
+    cls.includes('aula-registrada') ||
+    Boolean(cell.querySelector('.pi-check, .ui-icon-check, .fa-check'))
+  ) {
+    return true;
+  }
+  if (styleBg.includes('background') && !styleBg.includes('transparent')) {
+    return true;
+  }
+
+  // Detecta o círculo azul (ou destaque colorido) aplicado por classe CSS no calendário do iEscolar
+  const isTodayOrActiveOnly =
+    cell.classList.contains('ui-datepicker-today') ||
+    cell.classList.contains('ui-datepicker-current-day') ||
+    Boolean(inner?.classList.contains('ui-state-active'));
+
+  if (!isTodayOrActiveOnly && typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+    const innerBg = inner ? window.getComputedStyle(inner).backgroundColor : '';
+    const cellBg = window.getComputedStyle(cell).backgroundColor;
+    if (isChromaticBackgroundColor(innerBg) || isChromaticBackgroundColor(cellBg)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Seleciona a data no calendário inline do PrimeFaces dentro de #formRegistroAula,
+ * navegando entre meses/anos automaticamente (sem nunca tocar nos filtros de relatório fora do formulário).
+ */
+async function selectIescolarCalendarDate(
+  dateStr: string,
+  form: HTMLElement
+): Promise<{ ok: boolean; reason?: string }> {
+  const target = parseDateToMidnight(dateStr);
+  if (!target) {
+    return { ok: false, reason: `Data inválida: ${dateStr}` };
+  }
+
+  const targetDay = target.getDate();
+  const targetMonth = target.getMonth(); // 0..11
+  const targetYear = target.getFullYear();
+
+  const getCalendar = () =>
+    form.querySelector<HTMLElement>('.ui-datepicker-inline, .p-datepicker-inline, .ui-datepicker, .p-datepicker');
+
+  let cal = getCalendar();
+  if (cal) {
+    // Navega mês/ano até alcançar o mês desejado
+    for (let step = 0; step < 18; step++) {
+      cal = getCalendar();
+      if (!cal) break;
+
+      const cur = readCalendarHeaderMonthYear(cal);
+      if (!cur) break;
+      if (cur.year === targetYear && cur.month === targetMonth) break;
+
+      const curTotal = cur.year * 12 + cur.month;
+      const targetTotal = targetYear * 12 + targetMonth;
+      const navBtn = curTotal > targetTotal
+        ? cal.querySelector<HTMLElement>('.ui-datepicker-prev, .p-datepicker-prev, a[data-handler="prev"]')
+        : cal.querySelector<HTMLElement>('.ui-datepicker-next, .p-datepicker-next, a[data-handler="next"]');
+
+      if (!navBtn || navBtn.classList.contains('ui-state-disabled') || navBtn.classList.contains('p-disabled')) break;
+      const beforeKey = `${cur.year}-${cur.month}`;
+      navBtn.click();
+      await new Promise(r => setTimeout(r, 350));
+      await waitForPrimeFacesAjaxIdle(1500);
+
+      const afterCal = getCalendar();
+      const after = afterCal ? readCalendarHeaderMonthYear(afterCal) : null;
+      if (after && `${after.year}-${after.month}` === beforeKey) break;
+    }
+
+    cal = getCalendar();
+    if (cal) {
+      const cells = Array.from(
+        cal.querySelectorAll<HTMLElement>('.ui-datepicker-calendar td, .p-datepicker-calendar td, table[class*="calendar"] td')
+      );
+      for (const cell of cells) {
+        if (cell.classList.contains('ui-datepicker-other-month') || cell.classList.contains('p-datepicker-other-month')) {
+          continue;
+        }
+        const clickable = cell.querySelector<HTMLElement>('a, span');
+        const txt = (clickable?.textContent || cell.textContent || '').trim();
+        if (txt !== String(targetDay)) continue;
+
+        if (isCalendarDayCellDisabled(cell)) {
+          return {
+            ok: false,
+            reason: `A data ${dateStr} está desabilitada/indisponível no calendário deste diário.`,
+          };
+        }
+
+        (clickable || cell).click();
+        await new Promise(r => setTimeout(r, 800));
+        await waitForPrimeFacesAjaxIdle(2500);
+        return { ok: true };
+      }
+    }
+  }
+
+  // Fallback: input de data ESTRITAMENTE dentro de #formRegistroAula
+  const formDateInput = form.querySelector<HTMLInputElement>(
+    'input.hasDatepicker, input.ui-calendar, input[id*="data"]:not([id*="filter"]), input[name*="data"]'
+  );
+  if (formDateInput) {
+    injectValue(formDateInput, dateStr);
+    await new Promise(r => setTimeout(r, 700));
+    await waitForPrimeFacesAjaxIdle(2000);
+    return { ok: true };
+  }
+
+  return {
+    ok: false,
+    reason: 'Controle de calendário ou campo de Data não localizado dentro do formulário de Registro de Aula.',
+  };
+}
+
+/**
+ * Marca as caixas reais de "* Aula(s):" (formRegistroAula:checkAulas) disponíveis para a data selecionada.
+ * Observação importante: quando o dia tem apenas 1 aula no horário, o iEscolar já vem com essa aula
+ * pré-marcada e travada (ui-state-disabled), o que significa PRONTA para salvar (e não já registrada).
+ */
+async function selectIescolarCheckAulas(
+  form: HTMLElement,
+  targetQuantity: number
+): Promise<{ foundControl: boolean; total: number; enabled: number; alreadyChecked: number; selected: number }> {
+  const aulaInputs = Array.from(
+    form.querySelectorAll<HTMLInputElement>('input[id*="checkAulas:"]')
+  ).filter(inp => !inp.id.endsWith('_focus'));
+
+  if (aulaInputs.length === 0) {
+    return { foundControl: false, total: 0, enabled: 0, alreadyChecked: 0, selected: 0 };
+  }
+
+  const alreadyCheckedInputs = aulaInputs.filter(inp => isPrimeFacesCheckboxChecked(inp));
+  const enabledInputs = aulaInputs.filter(inp => !isPrimeFacesCheckboxDisabled(inp, form));
+  let selected = alreadyCheckedInputs.length;
+
+  for (const inp of enabledInputs) {
+    if (isPrimeFacesCheckboxChecked(inp)) continue;
+    if (selected < targetQuantity) {
+      if (setPrimeFacesCheckbox(inp, true, form)) {
+        selected++;
+      }
+    }
+  }
+
+  if (enabledInputs.length > 0 && selected > alreadyCheckedInputs.length) {
+    await new Promise(r => setTimeout(r, 400));
+    await waitForPrimeFacesAjaxIdle(2000);
+  }
+
+  return {
+    foundControl: true,
+    total: aulaInputs.length,
+    enabled: enabledInputs.length,
+    alreadyChecked: alreadyCheckedInputs.length,
+    selected,
+  };
 }
 
 /**
@@ -945,7 +1719,14 @@ export async function setConteudoInIescolarEditor(
 export async function fillIescolarSingleDate(
   group: IescolarPreviewGroup,
   expectedDiary: IescolarDiaryInfo
-): Promise<{ success: boolean; message: string; unmappedWarnings?: string[] }> {
+): Promise<{
+  success: boolean;
+  message: string;
+  unmappedWarnings?: string[];
+  aulasControlFound?: boolean;
+  aulasEnabled?: number;
+  aulasSelected?: number;
+}> {
   // 1. Verificação de Sessão Ativa
   if (
     window.location.pathname.includes('/login') ||
@@ -971,83 +1752,64 @@ export async function fillIescolarSingleDate(
     };
   }
 
+  const getLiveForm = () =>
+    document.querySelector<HTMLElement>('#formRegistroAula') ||
+    document.querySelector<HTMLElement>('form[id*="RegistroAula"]') ||
+    document.body;
+
+  let form = getLiveForm();
+
   const unmappedWarnings: string[] = [];
 
-  // 3. Preenchimento da Data no Calendário / Campo de Data
-  const dateInput = document.querySelector<HTMLInputElement>(
-    'input.hasDatepicker, input.ui-calendar, input[id*="data"], input[name*="data"], .ui-datepicker input'
-  );
-
-  let dateSet = false;
-  if (dateInput) {
-    injectValue(dateInput, group.date);
-    dateSet = true;
-    // Aguarda processamento de eventos JSF / PrimeFaces
-    await new Promise(r => setTimeout(r, 600));
-  } else {
-    // Tenta clicar diretamente no dia do calendário inline PrimeFaces
-    const dayNum = parseInt(group.date.split('/')[0], 10);
-    const dayCells = Array.from(document.querySelectorAll('.ui-datepicker-calendar td a, table[class*="calendar"] td a'));
-    const matchedCell = dayCells.find(a => (a.textContent || '').trim() === String(dayNum));
-    if (matchedCell) {
-      (matchedCell as HTMLElement).click();
-      dateSet = true;
-      await new Promise(r => setTimeout(r, 800));
-    }
-  }
-
-  if (!dateSet) {
+  // 3. Seleção da Data no Calendário Inline dentro de #formRegistroAula (nunca fora do form)
+  const dateRes = await selectIescolarCalendarDate(group.date, form);
+  if (!dateRes.ok) {
     return {
       success: false,
-      message: 'Controle de calendário ou campo de Data não localizado na tela do diário.',
+      message: dateRes.reason || 'Controle de calendário ou campo de Data não localizado na tela do diário.',
     };
   }
 
-  // 4. Preenchimento da Quantidade de Aulas (ex: 1, 2 para aulas geminadas)
-  const qtySelect = document.querySelector<HTMLSelectElement>(
-    'select[id*="quantidade"], select[id*="qtd"], select[name*="quantidade"], select[name*="qtd"], select[id*="aulas"]'
-  );
+  // Re-consulta #formRegistroAula pois o AJAX do PrimeFaces pode substituir o nó do formulário ao trocar de data
+  form = getLiveForm();
 
-  const pfQtyMenu = document.querySelector<HTMLElement>(
-    'div.ui-selectonemenu[id*="quantidade"], div.ui-selectonemenu[id*="qtd"], div.ui-selectonemenu[id*="aulas"]'
-  );
-
-  const qtyInput = document.querySelector<HTMLInputElement>(
-    'input[id*="quantidade"], input[id*="qtd"], input.ui-spinner-input'
-  );
-
-  let qtySet = false;
-  if (pfQtyMenu) {
-    // PrimeFaces SelectOneMenu
-    pfQtyMenu.click();
-    await new Promise(r => setTimeout(r, 200));
-    const menuId = pfQtyMenu.id;
-    const panel = document.getElementById(`${menuId}_panel`) || document.querySelector('.ui-selectonemenu-panel:not([style*="display: none"])');
-    if (panel) {
-      const items = Array.from(panel.querySelectorAll('li.ui-selectonemenu-item'));
-      const targetItem = items.find(li => (li.textContent || '').trim() === String(group.quantity) || (li.textContent || '').includes(`${group.quantity} aula`));
-      if (targetItem) {
-        (targetItem as HTMLElement).click();
-        qtySet = true;
-      }
+  // 4. Seleção dos horários em "* Aula(s):" (formRegistroAula:checkAulas)
+  const aulasRes = await selectIescolarCheckAulas(form, group.quantity);
+  form = getLiveForm();
+  if (aulasRes.foundControl) {
+    if (aulasRes.selected === 0 && aulasRes.enabled === 0 && aulasRes.total > 0) {
+      // No iEscolar, aula única do dia pode vir pré-selecionada e travada pelo servidor (sem aviso de erro)
+      console.log(`[Professor Sync] checkAulas: ${aulasRes.total} aula(s) exibida(s) pelo iEscolar em ${group.date}.`);
+    } else if (aulasRes.selected > 0 && aulasRes.selected < group.quantity) {
+      unmappedWarnings.push(
+        `A planilha prevê ${group.quantity} aula(s) em ${group.date}, mas o iEscolar disponibilizou ${aulasRes.selected} aula(s).`
+      );
     }
-    document.body.click();
-  } else if (qtySelect) {
-    for (const opt of Array.from(qtySelect.options)) {
-      if (opt.value === String(group.quantity) || opt.text.includes(String(group.quantity))) {
-        opt.selected = true;
-        qtySelect.dispatchEvent(new Event('change', { bubbles: true }));
-        qtySet = true;
-        break;
+  } else {
+    // Fallback legado caso alguma escola use select/input de quantidade
+    const qtySelect = form.querySelector<HTMLSelectElement>(
+      'select[id*="quantidade"], select[id*="qtd"], select[name*="quantidade"], select[name*="qtd"]'
+    );
+    const qtyInput = form.querySelector<HTMLInputElement>(
+      'input[id*="quantidade"], input[id*="qtd"], input.ui-spinner-input'
+    );
+    let qtySet = false;
+    if (qtySelect) {
+      for (const opt of Array.from(qtySelect.options)) {
+        if (opt.value === String(group.quantity) || opt.text.includes(String(group.quantity))) {
+          opt.selected = true;
+          qtySelect.dispatchEvent(new Event('change', { bubbles: true }));
+          qtySet = true;
+          break;
+        }
       }
+    } else if (qtyInput) {
+      injectValue(qtyInput, String(group.quantity));
+      qtySet = true;
     }
-  } else if (qtyInput) {
-    injectValue(qtyInput, String(group.quantity));
-    qtySet = true;
-  }
-
-  if (!qtySet && group.quantity > 1) {
-    unmappedWarnings.push(`Seletor de quantidade de aulas não foi alterado automaticamente. Verifique se o formulário exige selecionar "${group.quantity} aulas" manualmente.`);
+    if (!qtySet && group.quantity > 1) {
+      unmappedWarnings.push(`Confira manualmente a seleção das ${group.quantity} aulas em "* Aula(s):".`);
+    }
   }
 
   // 5. Preenchimento do Conteúdo / Objeto de Conhecimento (Localizado pelo label CONTEÚDO no formulário)
@@ -1059,33 +1821,77 @@ export async function fillIescolarSingleDate(
     };
   }
 
-  // 6. Preenchimento de Metodologia (opcional - somente se presente na planilha)
+  // Reserva o editor de Conteúdo (e qualquer outro preenchido) para impedir sobrescrita acidental
+  const claimed: EditorBlockExclude = {
+    textareaIds: new Set<string>(),
+    textareas: new Set<HTMLTextAreaElement>(),
+    iframes: new Set<HTMLIFrameElement>(),
+  };
+  const claimEditor = (els?: ConteudoEditorElements) => {
+    if (!els) return;
+    if (els.textareaId) claimed.textareaIds!.add(els.textareaId);
+    if (els.textarea) claimed.textareas!.add(els.textarea);
+    if (els.iframe) claimed.iframes!.add(els.iframe);
+  };
+  claimEditor(conteudoResult.elements);
+
+  // 6. Preenchimento de METODOLOGIAS (checkboxes oficiais do iEscolar + fallback em OUTRAS METODOLOGIAS)
   if (group.combinedMethodology) {
-    const metElements = findEditorBlockByLabel(['METODOLOGIA', 'METODOLOGIAS']);
-    if (metElements.textarea || metElements.iframe) {
-      await setEditorValueByElements(metElements, group.combinedMethodology);
-    } else {
-      const metArea = document.querySelector<HTMLTextAreaElement | HTMLInputElement>(
-        'textarea[id*="metodologia"], textarea[name*="metodologia"], input[id*="metodologia"]'
-      );
-      if (metArea) {
-        injectValue(metArea, group.combinedMethodology);
+    const metInputs = Array.from(
+      form.querySelectorAll<HTMLInputElement>('input[id*="j_idt147:0:"], input[type="checkbox"]')
+    ).filter(inp => {
+      if (!inp.id || inp.id.endsWith('_focus')) return false;
+      if (inp.id.includes('checkAulas') || inp.id.includes('checkExperienceValues')) return false;
+      // Garante que pertence ao bloco de metodologias (tem label descritivo de metodologia)
+      const lbl = findLabelForCheckbox(inp, form);
+      return Boolean(lbl && (lbl.textContent || '').trim().length >= 5);
+    });
+
+    const labelToInput = new Map<string, HTMLInputElement>();
+    for (const inp of metInputs) {
+      // Limpa marcações anteriores para evitar herança entre aulas no registro em lote
+      setPrimeFacesCheckbox(inp, false, form);
+      const lbl = findLabelForCheckbox(inp, form);
+      const txt = (lbl?.textContent || '').trim();
+      if (txt) labelToInput.set(txt, inp);
+    }
+
+    const matchedLabels = matchIescolarMethodologyLabels(
+      group.combinedMethodology,
+      Array.from(labelToInput.keys())
+    );
+
+    let checkedMetCount = 0;
+    for (const lblText of matchedLabels) {
+      const inp = labelToInput.get(lblText);
+      if (inp && setPrimeFacesCheckbox(inp, true, form)) {
+        checkedMetCount++;
+      }
+    }
+
+    // Se nenhuma checkbox oficial casou, preenche o CKEditor "OUTRAS METODOLOGIAS"
+    if (checkedMetCount === 0) {
+      const outrasMet = findEditorBlockByLabel(['OUTRAS METODOLOGIAS', 'METODOLOGIA', 'METODOLOGIAS'], form, claimed);
+      if (outrasMet.textarea || outrasMet.iframe) {
+        await setEditorValueByElements(outrasMet, group.combinedMethodology);
+        claimEditor(outrasMet);
       } else {
-        unmappedWarnings.push('Campo de Metodologia não encontrado como campo de texto livre no formulário.');
+        unmappedWarnings.push('Metodologia não correspondeu às opções marcáveis do formulário.');
       }
     }
   }
 
-  // 7. Recursos Didáticos (opcional - somente se presente na planilha)
+  // 7. Recursos Didáticos (CKEditor próprio: RECURSOS DIDÁTICOS)
   if (group.combinedRecursos) {
-    const recElements = findEditorBlockByLabel(['RECURSOS DIDÁTICOS', 'RECURSOS DIDATICOS', 'RECURSOS']);
+    const recElements = findEditorBlockByLabel(['RECURSOS DIDÁTICOS', 'RECURSOS DIDATICOS', 'RECURSOS'], form, claimed);
     if (recElements.textarea || recElements.iframe) {
       await setEditorValueByElements(recElements, group.combinedRecursos);
+      claimEditor(recElements);
     } else {
-      const recArea = document.querySelector<HTMLTextAreaElement | HTMLInputElement>(
+      const recArea = form.querySelector<HTMLTextAreaElement | HTMLInputElement>(
         'textarea[id*="recurso"], textarea[name*="recurso"], textarea[id*="didatico"], input[id*="recurso"]'
       );
-      if (recArea) {
+      if (recArea && !(recArea instanceof HTMLTextAreaElement && claimed.textareas!.has(recArea))) {
         injectValue(recArea, group.combinedRecursos);
       } else {
         unmappedWarnings.push('Campo de Recursos Didáticos não localizado na tela.');
@@ -1093,35 +1899,858 @@ export async function fillIescolarSingleDate(
     }
   }
 
-  // 8. BNCC (opcional - somente se presente na planilha)
-  if (group.combinedBncc) {
-    const bnccElements = findEditorBlockByLabel(['HABILIDADES BNCC', 'BNCC', 'HABILIDADES']);
-    if (bnccElements.textarea || bnccElements.iframe) {
-      await setEditorValueByElements(bnccElements, group.combinedBncc);
-    } else {
-      const bnccArea = document.querySelector<HTMLTextAreaElement | HTMLInputElement>(
-        'textarea[id*="bncc"], input[id*="bncc"], [id*="habilidade"] input'
-      );
-      if (bnccArea) {
-        injectValue(bnccArea, group.combinedBncc);
-      } else {
-        unmappedWarnings.push('Controle de Habilidades BNCC não localizado para preenchimento automático.');
-      }
+  // 8. Atividade (CKEditor próprio: ATIVIDADE — opcional se houver coluna na planilha)
+  if (group.combinedAtividade) {
+    const ativElements = findEditorBlockByLabel(['ATIVIDADE', 'ATIVIDADES'], form, claimed);
+    if (ativElements.textarea || ativElements.iframe) {
+      await setEditorValueByElements(ativElements, group.combinedAtividade);
+      claimEditor(ativElements);
     }
   }
 
-  // Foca no primeiro campo preenchido e destaca visualmente
-  const firstField = dateInput || document.querySelector('textarea, .ql-editor');
-  if (firstField) {
-    (firstField as HTMLElement).scrollIntoView({ behavior: 'smooth', block: 'center' });
-    (firstField as HTMLElement).focus();
+  // 9. Habilidades BNCC (checkboxes formRegistroAula:checkExperienceValues)
+  if (group.combinedBncc) {
+    const bnccInputs = Array.from(
+      form.querySelectorAll<HTMLInputElement>('input[id*="checkExperienceValues:"]')
+    ).filter(inp => !inp.id.endsWith('_focus'));
+
+    if (bnccInputs.length > 0) {
+      const codes = group.combinedBncc
+        .split(/[;,\s]+/)
+        .map(c => normalizeText(c))
+        .filter(c => c.length >= 4);
+
+      let bnccMatched = 0;
+      for (const inp of bnccInputs) {
+        const lbl = findLabelForCheckbox(inp, form);
+        const normLbl = normalizeText(lbl?.textContent || '');
+        if (codes.some(code => normLbl.includes(code))) {
+          if (setPrimeFacesCheckbox(inp, true, form)) {
+            bnccMatched++;
+          }
+        }
+      }
+      if (bnccMatched === 0) {
+        unmappedWarnings.push(`Nenhuma habilidade BNCC correspondente a "${group.combinedBncc}" foi encontrada na lista deste diário.`);
+      }
+    }
+    // Se bnccInputs.length === 0, o diário não possui habilidades BNCC cadastradas no iEscolar (não é erro)
+  }
+
+  // Rola suavemente para o editor de Conteúdo preenchido para facilitar conferência
+  if (conteudoResult.elements?.container) {
+    conteudoResult.elements.container.scrollIntoView({ behavior: 'smooth', block: 'center' });
   }
 
   return {
     success: true,
     message: `Campos da aula de ${group.date} preenchidos com sucesso no iEscolar! Revise os dados e acione o botão de Gravação do sistema.`,
     unmappedWarnings,
+    aulasControlFound: aulasRes.foundControl,
+    aulasEnabled: aulasRes.enabled,
+    aulasSelected: aulasRes.selected,
   };
+}
+
+/**
+ * Localiza o botão oficial "Salvar" dentro de #formRegistroAula
+ * (ex: <a id="formRegistroAula:j_idt157" class="ui-commandlink ui-widget button-geral-verde">Salvar</a>),
+ * ignorando botões de toolbar do CKEditor e botões desabilitados.
+ */
+export function findIescolarSaveButton(rootElement?: HTMLElement | null): HTMLElement | null {
+  const root =
+    rootElement ||
+    (typeof document !== 'undefined'
+      ? document.querySelector<HTMLElement>('#formRegistroAula') ||
+        document.querySelector<HTMLElement>('form[id*="RegistroAula"]') ||
+        document.body
+      : null);
+
+  if (!root) return null;
+
+  const candidates = Array.from(
+    root.querySelectorAll<HTMLElement>(
+      'a.button-geral-verde, a.ui-commandlink, button, input[type="submit"], a'
+    )
+  );
+
+  const isValidSaveCandidate = (el: HTMLElement) => {
+    const cls = (el.className || '').toLowerCase();
+    if (cls.includes('cke_button') || cls.includes('ui-state-disabled') || cls.includes('p-disabled')) {
+      return false;
+    }
+    const rawText = (el.textContent || (el as HTMLInputElement).value || '').trim();
+    const norm = normalizeText(rawText);
+    return norm === 'salvar' || norm === 'gravar' || norm === 'salvar aula' || norm === 'salvar registro';
+  };
+
+  // Prioridade 1: botão verde oficial do PrimeFaces/iEscolar (.button-geral-verde)
+  const greenBtn = candidates.find(
+    el => (el.className || '').toLowerCase().includes('button-geral-verde') && isValidSaveCandidate(el)
+  );
+  if (greenBtn) return greenBtn;
+
+  // Prioridade 2: qualquer commandlink / button "Salvar" ou "Gravar" dentro do formulário
+  return candidates.find(isValidSaveCandidate) || null;
+}
+
+/**
+ * Garante que todos os <textarea> associados a CKEditors em #formRegistroAula contenham
+ * o HTML visível do iframe (100% imune a bloqueios de CSP) e aciona o botão Salvar diretamente.
+ */
+async function syncEditorsAndTriggerSave(
+  form: HTMLElement,
+  saveBtn: HTMLElement,
+  expectedConteudoHtml: string
+): Promise<void> {
+  // 1. Sincroniza no DOM (ISOLATED world) iframe -> textarea para cada bloco do formulário
+  const textareas = Array.from(form.querySelectorAll<HTMLTextAreaElement>('textarea'));
+  for (const ta of textareas) {
+    const parent = ta.parentElement;
+    const iframe = parent?.querySelector<HTMLIFrameElement>('iframe.cke_wysiwyg_frame');
+    if (iframe) {
+      try {
+        const html = iframe.contentDocument?.body?.innerHTML || '';
+        const stripped = html.replace(/<[^>]+>/g, '').replace(/&nbsp;/g, '').trim();
+        if (stripped) {
+          ta.value = html;
+          ta.dispatchEvent(new Event('input', { bubbles: true }));
+          ta.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+      } catch {}
+    }
+  }
+
+  // Garante que o textarea de CONTEÚDO nunca vá vazio
+  const conteudoEl = findConteudoEditorElements(form);
+  if (conteudoEl.textarea) {
+    const stripped = conteudoEl.textarea.value.replace(/<[^>]+>/g, '').trim();
+    if (!stripped && expectedConteudoHtml) {
+      conteudoEl.textarea.value = expectedConteudoHtml;
+      conteudoEl.textarea.dispatchEvent(new Event('input', { bubbles: true }));
+      conteudoEl.textarea.dispatchEvent(new Event('change', { bubbles: true }));
+    }
+  }
+
+  // 2. Clique direto no botão Salvar (dispara o onclick="PrimeFaces.ab(...)" no mundo da página sem depender de <script> inline)
+  saveBtn.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  await new Promise(r => setTimeout(r, 150));
+  saveBtn.focus();
+  saveBtn.click();
+}
+
+function readPrimeFacesGrowlState(): {
+  hasError: boolean;
+  hasSuccess: boolean;
+  messages: string[];
+} {
+  if (typeof document === 'undefined') {
+    return { hasError: false, hasSuccess: false, messages: [] };
+  }
+  const items = Array.from(document.querySelectorAll<HTMLElement>('.ui-growl-item, .ui-messages ul li'));
+  const messages: string[] = [];
+  let hasError = false;
+  let hasSuccess = false;
+
+  for (const item of items) {
+    const txt = (item.textContent || '').replace(/\s+/g, ' ').trim();
+    if (!txt) continue;
+    messages.push(txt);
+
+    const norm = normalizeText(txt);
+    const hasErrIcon = Boolean(
+      item.querySelector('.ui-growl-image-error, .ui-growl-image-fatal, .ui-messages-error-icon') ||
+        item.closest('.ui-messages-error, .ui-messages-fatal')
+    );
+    const hasErrText =
+      norm.includes('erro') ||
+      norm.includes('obrigatori') ||
+      norm.includes('invalido') ||
+      norm.includes('falha') ||
+      norm.includes('nao foi possivel') ||
+      norm.includes('selecione ao menos') ||
+      norm.includes('informe');
+
+    if (hasErrIcon || hasErrText) {
+      hasError = true;
+    } else if (
+      norm.includes('sucesso') ||
+      norm.includes('salvo') ||
+      norm.includes('salva') ||
+      norm.includes('gravado') ||
+      norm.includes('registrad')
+    ) {
+      hasSuccess = true;
+    }
+  }
+
+  return { hasError, hasSuccess, messages };
+}
+
+/**
+ * Preenche e SALVA automaticamente uma data no iEscolar Online, aguardando
+ * o término do AJAX PrimeFaces e validando a gravação via tabela #dataTableRegistroAula / Growl.
+ */
+export async function fillAndSaveIescolarSingleDate(
+  group: IescolarPreviewGroup,
+  expectedDiary: IescolarDiaryInfo
+): Promise<{
+  success: boolean;
+  saved: boolean;
+  skippedAlreadyRegistered?: boolean;
+  sessionExpired?: boolean;
+  message: string;
+}> {
+  // 0. Evita duplicação caso a data já esteja registrada na tabela visível do diário
+  const preTableDates = collectRegisteredDatesFromDOMTables();
+  if (preTableDates.has(group.date)) {
+    return {
+      success: true,
+      saved: false,
+      skippedAlreadyRegistered: true,
+      message: `Aula de ${group.date} já consta registrada no diário (pulada).`,
+    };
+  }
+
+  // 1. Preenche todos os campos do formulário (data, checkAulas, metodologias, conteúdo, recursos, bncc)
+  const fillRes = await fillIescolarSingleDate(group, expectedDiary);
+  if (!fillRes.success) {
+    const isExpired = fillRes.message.toLowerCase().includes('sessão');
+    return {
+      success: false,
+      saved: false,
+      sessionExpired: isExpired,
+      message: fillRes.message,
+    };
+  }
+
+  const form =
+    document.querySelector<HTMLElement>('#formRegistroAula') ||
+    document.querySelector<HTMLElement>('form[id*="RegistroAula"]') ||
+    document.body;
+
+  // 2. Localiza o botão Salvar oficial do formulário
+  const saveBtn = findIescolarSaveButton(form);
+  if (!saveBtn) {
+    return {
+      success: false,
+      saved: false,
+      message: `Campos de ${group.date} preenchidos, mas o botão "Salvar" não foi localizado no formulário.`,
+    };
+  }
+
+  // Captura estado anterior do Growl para distinguir mensagens novas
+  const beforeGrowlText = readPrimeFacesGrowlState().messages.join('|');
+  const expectedConteudoHtml = formatTopicForEditorHtml(group.combinedTopic);
+
+  // 3. Sincroniza textareas dos CKEditors (imune a CSP) e dispara o clique direto em Salvar
+  await syncEditorsAndTriggerSave(form, saveBtn, expectedConteudoHtml);
+
+  // 4. Aguarda resposta AJAX do PrimeFaces (showLoading -> hideLoading) e confirma gravação
+  await new Promise(r => setTimeout(r, 1200));
+  await waitForPrimeFacesAjaxIdle(6000);
+
+  const deadline = Date.now() + 7000;
+  while (Date.now() < deadline) {
+    if (
+      window.location.pathname.includes('/login') ||
+      document.querySelector('#formLogin, input[type="password"][id*="login"]')
+    ) {
+      return {
+        success: false,
+        saved: false,
+        sessionExpired: true,
+        message: 'Sessão do iEscolar expirou durante o salvamento. Faça login novamente.',
+      };
+    }
+
+    // Verificação 1 (mais forte): data apareceu na tabela #dataTableRegistroAula
+    const postTableDates = collectRegisteredDatesFromDOMTables();
+    if (postTableDates.has(group.date)) {
+      return {
+        success: true,
+        saved: true,
+        message: `Aula de ${group.date} salva e confirmada no diário!`,
+      };
+    }
+
+    // Verificação 2: Growl do PrimeFaces (sucesso ou erro de validação)
+    const growl = readPrimeFacesGrowlState();
+    const growlChanged = growl.messages.join('|') !== beforeGrowlText && growl.messages.length > 0;
+    if (growlChanged && growl.hasError) {
+      return {
+        success: false,
+        saved: false,
+        message: `iEscolar retornou erro ao salvar ${group.date}: ${growl.messages.join(' • ')}`,
+      };
+    }
+    if (growlChanged && growl.hasSuccess) {
+      return {
+        success: true,
+        saved: true,
+        message: `Aula de ${group.date} salva com sucesso (${growl.messages[0]})!`,
+      };
+    }
+
+    await new Promise(r => setTimeout(r, 400));
+    await waitForPrimeFacesAjaxIdle(1500);
+  }
+
+  const postGrowl = readPrimeFacesGrowlState();
+  if (postGrowl.hasError) {
+    return {
+      success: false,
+      saved: false,
+      message: `Erro do iEscolar em ${group.date}: ${postGrowl.messages.join(' • ')}`,
+    };
+  }
+
+  const growlHint = postGrowl.messages.length > 0 ? ` (Aviso do portal: ${postGrowl.messages.join(' • ')})` : '';
+  return {
+    success: false,
+    saved: false,
+    message: `Não foi possível confirmar o salvamento de ${group.date} na tabela do iEscolar.${growlHint}`,
+  };
+}
+
+export interface IescolarBatchQueueState {
+  active: boolean;
+  diaryKey: string;
+  diary: IescolarDiaryInfo;
+  total: number;
+  processedCount: number;
+  savedCount: number;
+  skippedCount: number;
+  failCount: number;
+  consecutiveFailures: number;
+  currentDateAttempts: number;
+  pendingGroups: IescolarPreviewGroup[];
+  inFlightDate?: string;
+  inFlightGroup?: IescolarPreviewGroup;
+  logs: Array<{ date: string; status: 'saved' | 'skipped' | 'error'; detail: string }>;
+  startedAt: number;
+}
+
+export const IESCOLAR_MAX_ATTEMPTS_PER_DATE = 3;
+
+/**
+ * Decide se uma aula que falhou deve ser tentada novamente (até 3 tentativas)
+ * ou contabilizada como falha definitiva para avançar à próxima data.
+ */
+export function decideBatchRetryOutcome(
+  currentAttempts: number,
+  maxAttempts = IESCOLAR_MAX_ATTEMPTS_PER_DATE
+): { shouldRetry: boolean; nextAttempt: number } {
+  const nextAttempt = currentAttempts + 1;
+  return {
+    shouldRetry: nextAttempt < maxAttempts,
+    nextAttempt,
+  };
+}
+
+const IESCOLAR_BATCH_QUEUE_KEY = 'ps_iescolar_batch_queue';
+const IESCOLAR_CONFIRMED_KEY = 'iescolarConfirmedDatesByDiary_v2';
+let activeBatchAbortFlag = false;
+
+function storageGetAsync<T = any>(keys: string[]): Promise<T> {
+  return new Promise(resolve => {
+    if (typeof chrome === 'undefined' || !chrome.storage?.local) {
+      resolve({} as T);
+      return;
+    }
+    chrome.storage.local.get(keys, res => resolve((res || {}) as T));
+  });
+}
+
+function storageSetAsync(items: Record<string, any>): Promise<void> {
+  return new Promise(resolve => {
+    if (typeof chrome === 'undefined' || !chrome.storage?.local) {
+      resolve();
+      return;
+    }
+    chrome.storage.local.set(items, () => resolve());
+  });
+}
+
+function storageRemoveAsync(keys: string | string[]): Promise<void> {
+  return new Promise(resolve => {
+    if (typeof chrome === 'undefined' || !chrome.storage?.local) {
+      resolve();
+      return;
+    }
+    chrome.storage.local.remove(keys, () => resolve());
+  });
+}
+
+async function addConfirmedDatesForDiary(diaryKey: string, datesToAdd: string[]): Promise<void> {
+  if (!datesToAdd.length) return;
+  const res = await storageGetAsync<Record<string, any>>([IESCOLAR_CONFIRMED_KEY]);
+  const map: Record<string, string[]> = res[IESCOLAR_CONFIRMED_KEY] || {};
+  const set = new Set<string>(map[diaryKey] || []);
+  datesToAdd.forEach(d => set.add(d));
+  map[diaryKey] = Array.from(set);
+  await storageSetAsync({ [IESCOLAR_CONFIRMED_KEY]: map });
+}
+
+/**
+ * Reconcilia uma data que estava "em voo" (Salvar clicado imediatamente antes do recarregamento da página).
+ */
+export function reconcileInFlightBatchDate(
+  queue: IescolarBatchQueueState,
+  tableDates: Set<string>,
+  growl: { hasError: boolean; hasSuccess: boolean; messages: string[] }
+): { confirmedDate?: string; status: 'saved' | 'error'; detail: string } {
+  const dateStr = queue.inFlightDate || '';
+  if (!dateStr) {
+    return { status: 'error', detail: 'Nenhuma data em voo.' };
+  }
+
+  if (tableDates.has(dateStr)) {
+    return {
+      confirmedDate: dateStr,
+      status: 'saved',
+      detail: `Salva e confirmada na tabela do iEscolar após atualização da página!`,
+    };
+  }
+
+  if (growl.hasError) {
+    return {
+      status: 'error',
+      detail: `iEscolar reportou erro: ${growl.messages.join(' • ')}`,
+    };
+  }
+
+  if (growl.hasSuccess) {
+    return {
+      confirmedDate: dateStr,
+      status: 'saved',
+      detail: growl.messages[0] ? `Salva (${growl.messages[0]})` : 'Salva com sucesso.',
+    };
+  }
+
+  // Confirmação estrita: se não apareceu na tabela nem houve mensagem de sucesso, não assume como salva!
+  return {
+    status: 'error',
+    detail: `Data ${dateStr} não apareceu na tabela #dataTableRegistroAula após atualização (será reenviada).`,
+  };
+}
+
+function renderIescolarBatchHud(
+  queue: IescolarBatchQueueState,
+  statusText: string,
+  finished = false,
+  stoppedByUser = false
+) {
+  if (typeof document === 'undefined') return;
+  let hud = document.getElementById('ps-iescolar-batch-hud');
+  if (!hud) {
+    hud = document.createElement('div');
+    hud.id = 'ps-iescolar-batch-hud';
+    hud.style.cssText = `
+      position: fixed;
+      top: 18px;
+      right: 18px;
+      width: 390px;
+      max-width: 92vw;
+      z-index: 999999999;
+      background: #09090b;
+      border: 1px solid rgba(52, 211, 153, 0.45);
+      border-radius: 12px;
+      box-shadow: 0 18px 42px rgba(0, 0, 0, 0.8), 0 0 22px rgba(52, 211, 153, 0.18);
+      font-family: system-ui, -apple-system, sans-serif;
+      color: #f4f4f5;
+      overflow: hidden;
+    `;
+    document.body.appendChild(hud);
+  }
+
+  const doneCount = queue.savedCount + queue.skippedCount + queue.failCount;
+  const pct = queue.total > 0 ? Math.min(100, Math.round((doneCount / queue.total) * 100)) : 0;
+
+  hud.innerHTML = `
+    <div style="padding: 11px 14px; background: #18181b; border-bottom: 1px solid #27272a; display: flex; justify-content: space-between; align-items: center;">
+      <div>
+        <div style="font-size: 12px; font-weight: 700; color: #f4f4f5;">
+          ${finished ? (stoppedByUser ? '⏹️ Lote Interrompido' : '🎉 Salvamento em Lote Concluído!') : '🚀 Salvando Aulas no iEscolar...'}
+        </div>
+        <div style="font-size: 10px; color: #38bdf8; font-weight: 600;">${queue.diary.label}</div>
+      </div>
+      ${finished ? `<button id="ps-hud-close" style="background: transparent; border: none; color: #a1a1aa; font-size: 18px; cursor: pointer;">&times;</button>` : ''}
+    </div>
+    <div style="padding: 12px 14px; display: flex; flex-direction: column; gap: 8px;">
+      <div style="display: flex; justify-content: space-between; font-size: 11px; color: #e4e4e7;">
+        <span>${statusText}</span>
+        <strong>${doneCount}/${queue.total} (${pct}%)</strong>
+      </div>
+      <div style="width: 100%; height: 7px; background: #27272a; border-radius: 999px; overflow: hidden;">
+        <div style="width: ${pct}%; height: 100%; background: linear-gradient(90deg, #0284c7, #34d399); transition: width 0.25s ease;"></div>
+      </div>
+      <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px;">
+        <div style="background: rgba(52, 211, 153, 0.12); border: 1px solid rgba(52, 211, 153, 0.28); border-radius: 6px; padding: 5px; text-align: center;">
+          <span style="font-size: 9px; color: #a1a1aa; display: block;">✅ Salvas</span>
+          <strong style="color: #34d399; font-size: 14px;">${queue.savedCount}</strong>
+        </div>
+        <div style="background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.28); border-radius: 6px; padding: 5px; text-align: center;">
+          <span style="font-size: 9px; color: #a1a1aa; display: block;">⏭️ Já no Diário</span>
+          <strong style="color: #38bdf8; font-size: 14px;">${queue.skippedCount}</strong>
+        </div>
+        <div style="background: rgba(239, 68, 68, 0.12); border: 1px solid rgba(239, 68, 68, 0.28); border-radius: 6px; padding: 5px; text-align: center;">
+          <span style="font-size: 9px; color: #a1a1aa; display: block;">⚠️ Falhas</span>
+          <strong style="color: #f87171; font-size: 14px;">${queue.failCount}</strong>
+        </div>
+      </div>
+      <div style="max-height: 120px; overflow-y: auto; background: #141416; border: 1px solid #27272a; border-radius: 6px; padding: 6px; font-size: 10px;">
+        ${queue.logs.length === 0
+          ? `<span style="color: #71717a;">Aguardando confirmação da primeira aula...</span>`
+          : queue.logs.slice(-6).reverse().map(l => {
+              const col = l.status === 'saved' ? '#34d399' : l.status === 'skipped' ? '#38bdf8' : '#f87171';
+              const ico = l.status === 'saved' ? '✅' : l.status === 'skipped' ? '⏭️' : '⚠️';
+              return `<div style="color: ${col}; padding: 2px 0; border-bottom: 1px solid #1f1f23;"><strong>${ico} ${l.date}:</strong> ${l.detail}</div>`;
+            }).join('')}
+      </div>
+      <div style="display: flex; justify-content: flex-end; gap: 6px;">
+        ${!finished ? `
+          <button id="ps-hud-stop" style="padding: 6px 12px; border-radius: 6px; background: #dc2626; color: #fff; border: none; font-size: 11px; font-weight: 700; cursor: pointer;">
+            ⏹️ Parar Lote
+          </button>
+        ` : `
+          <button id="ps-hud-close-btn" style="padding: 6px 12px; border-radius: 6px; background: #0284c7; color: #fff; border: none; font-size: 11px; font-weight: 700; cursor: pointer;">
+            Fechar
+          </button>
+        `}
+      </div>
+    </div>
+  `;
+
+  hud.querySelector('#ps-hud-stop')?.addEventListener('click', async () => {
+    activeBatchAbortFlag = true;
+    await storageRemoveAsync(IESCOLAR_BATCH_QUEUE_KEY);
+    renderIescolarBatchHud(queue, 'Fila cancelada pelo professor.', true, true);
+  });
+
+  const closeHud = () => hud?.remove();
+  hud.querySelector('#ps-hud-close')?.addEventListener('click', closeHud);
+  hud.querySelector('#ps-hud-close-btn')?.addEventListener('click', closeHud);
+}
+
+/**
+ * Executa a fila de salvamento automático de forma resiliente a recarregamentos completos da página.
+ * Persiste o estado ANTES de clicar em "Salvar", para retomar automaticamente na próxima aula após o reload!
+ */
+async function runIescolarPersistentBatch(queue: IescolarBatchQueueState): Promise<void> {
+  activeBatchAbortFlag = false;
+
+  while (queue.active && queue.pendingGroups.length > 0 && !activeBatchAbortFlag) {
+    if (
+      window.location.pathname.includes('/login') ||
+      document.querySelector('#formLogin, input[type="password"][id*="login"]')
+    ) {
+      queue.active = false;
+      queue.logs.push({ date: '-', status: 'error', detail: 'Sessão expirada no iEscolar. Lote interrompido.' });
+      await storageRemoveAsync(IESCOLAR_BATCH_QUEUE_KEY);
+      renderIescolarBatchHud(queue, 'Sessão expirada.', true, false);
+      return;
+    }
+
+    const nextGroup = queue.pendingGroups[0];
+    const attemptNumber = (queue.currentDateAttempts || 0) + 1;
+    const attemptBadge = attemptNumber > 1 ? ` (tentativa ${attemptNumber}/${IESCOLAR_MAX_ATTEMPTS_PER_DATE})` : '';
+    renderIescolarBatchHud(queue, `⏳ Preenchendo ${nextGroup.date}${attemptBadge}...`);
+
+    // 1. Verifica se já está registrada na tabela antes de preencher
+    const preTableDates = collectRegisteredDatesFromDOMTables();
+    if (preTableDates.has(nextGroup.date)) {
+      queue.pendingGroups.shift();
+      queue.currentDateAttempts = 0;
+      queue.processedCount++;
+      queue.skippedCount++;
+      queue.consecutiveFailures = 0;
+      queue.logs.push({ date: nextGroup.date, status: 'skipped', detail: 'Já registrada na tabela do diário.' });
+      await addConfirmedDatesForDiary(queue.diaryKey, [nextGroup.date]);
+      await storageSetAsync({ [IESCOLAR_BATCH_QUEUE_KEY]: queue });
+      renderIescolarBatchHud(queue, `⏭️ ${nextGroup.date} já estava registrada.`);
+      continue;
+    }
+
+    const handleAttemptFailure = async (
+      failedGroup: IescolarPreviewGroup,
+      reason: string,
+      alreadyShifted: boolean,
+      isSessionExpired = false
+    ): Promise<'stop' | 'continue'> => {
+      if (isSessionExpired) {
+        queue.active = false;
+        queue.inFlightDate = undefined;
+        queue.inFlightGroup = undefined;
+        queue.failCount++;
+        queue.logs.push({ date: failedGroup.date, status: 'error', detail: reason });
+        await storageRemoveAsync(IESCOLAR_BATCH_QUEUE_KEY);
+        renderIescolarBatchHud(queue, 'Sessão expirada.', true, false);
+        return 'stop';
+      }
+
+      const retry = decideBatchRetryOutcome(queue.currentDateAttempts || 0);
+      if (retry.shouldRetry) {
+        // Reenfileira na frente para tentar novamente a mesma aula (até 3 tentativas)
+        if (alreadyShifted) {
+          queue.pendingGroups.unshift(failedGroup);
+        }
+        queue.currentDateAttempts = retry.nextAttempt;
+        queue.inFlightDate = undefined;
+        queue.inFlightGroup = undefined;
+        queue.logs.push({
+          date: failedGroup.date,
+          status: 'error',
+          detail: `Tentativa ${retry.nextAttempt}/${IESCOLAR_MAX_ATTEMPTS_PER_DATE} falhou (${reason}). Reenviando...`,
+        });
+        await storageSetAsync({ [IESCOLAR_BATCH_QUEUE_KEY]: queue });
+        renderIescolarBatchHud(
+          queue,
+          `🔁 Reenviando ${failedGroup.date} (tentativa ${retry.nextAttempt + 1}/${IESCOLAR_MAX_ATTEMPTS_PER_DATE})...`
+        );
+        await new Promise(r => setTimeout(r, 1400));
+        return 'continue';
+      }
+
+      // Esgotou as 3 tentativas para esta aula -> registra falha definitiva e pula para a próxima
+      if (!alreadyShifted) {
+        queue.pendingGroups.shift();
+      }
+      queue.currentDateAttempts = 0;
+      queue.inFlightDate = undefined;
+      queue.inFlightGroup = undefined;
+      queue.processedCount++;
+      queue.failCount++;
+      queue.consecutiveFailures++;
+      queue.logs.push({
+        date: failedGroup.date,
+        status: 'error',
+        detail: `Falhou após ${IESCOLAR_MAX_ATTEMPTS_PER_DATE} tentativas (${reason}). Pulando para a próxima.`,
+      });
+      await storageSetAsync({ [IESCOLAR_BATCH_QUEUE_KEY]: queue });
+      renderIescolarBatchHud(queue, `⚠️ ${failedGroup.date} pulada após ${IESCOLAR_MAX_ATTEMPTS_PER_DATE} tentativas.`);
+
+      if (queue.consecutiveFailures >= 3) {
+        queue.active = false;
+        await storageRemoveAsync(IESCOLAR_BATCH_QUEUE_KEY);
+        renderIescolarBatchHud(queue, 'Interrompido após 3 datas seguidas falharem.', true, false);
+        return 'stop';
+      }
+      await new Promise(r => setTimeout(r, 1000));
+      return 'continue';
+    };
+
+    // 2. Preenche os campos da aula
+    const fillRes = await fillIescolarSingleDate(nextGroup, queue.diary);
+    if (activeBatchAbortFlag) break;
+
+    if (!fillRes.success) {
+      const action = await handleAttemptFailure(
+        nextGroup,
+        fillRes.message,
+        false,
+        fillRes.message.toLowerCase().includes('sessão')
+      );
+      if (action === 'stop') return;
+      continue;
+    }
+
+    const form =
+      document.querySelector<HTMLElement>('#formRegistroAula') ||
+      document.querySelector<HTMLElement>('form[id*="RegistroAula"]') ||
+      document.body;
+
+    const saveBtn = findIescolarSaveButton(form);
+    if (!saveBtn) {
+      const action = await handleAttemptFailure(nextGroup, 'Botão "Salvar" não encontrado no formulário.', false);
+      if (action === 'stop') return;
+      continue;
+    }
+
+    // 3. CRÍTICO: Remove a aula da fila e grava inFlightGroup no chrome.storage ANTES de clicar em Salvar!
+    // Se o iEscolar recarregar a página inteira no Salvar, o resumeIescolarBatchIfActive() reconcilia e continua!
+    queue.pendingGroups.shift();
+    queue.inFlightDate = nextGroup.date;
+    queue.inFlightGroup = nextGroup;
+    await storageSetAsync({ [IESCOLAR_BATCH_QUEUE_KEY]: queue });
+    renderIescolarBatchHud(queue, `💾 Salvando ${nextGroup.date}${attemptBadge}...`);
+
+    const beforeGrowlText = readPrimeFacesGrowlState().messages.join('|');
+    const expectedHtml = formatTopicForEditorHtml(nextGroup.combinedTopic);
+
+    await syncEditorsAndTriggerSave(form, saveBtn, expectedHtml);
+
+    // 4. Caso a página NÃO recarregue (AJAX puro), aguarda e confirma no DOM atual
+    await new Promise(r => setTimeout(r, 1400));
+    await waitForPrimeFacesAjaxIdle(6000);
+    if (activeBatchAbortFlag) break;
+
+    let confirmed = false;
+    let errorDetail = '';
+    const deadline = Date.now() + 6500;
+    while (Date.now() < deadline && !activeBatchAbortFlag) {
+      const postTableDates = collectRegisteredDatesFromDOMTables();
+      if (postTableDates.has(nextGroup.date)) {
+        confirmed = true;
+        break;
+      }
+      const growl = readPrimeFacesGrowlState();
+      const growlChanged = growl.messages.join('|') !== beforeGrowlText && growl.messages.length > 0;
+      if (growlChanged && growl.hasError) {
+        errorDetail = growl.messages.join(' • ');
+        break;
+      }
+      if (growlChanged && growl.hasSuccess) {
+        confirmed = true;
+        break;
+      }
+      await new Promise(r => setTimeout(r, 350));
+      await waitForPrimeFacesAjaxIdle(1500);
+    }
+
+    if (activeBatchAbortFlag) break;
+
+    if (confirmed) {
+      queue.inFlightDate = undefined;
+      queue.inFlightGroup = undefined;
+      queue.currentDateAttempts = 0;
+      queue.processedCount++;
+      queue.savedCount++;
+      queue.consecutiveFailures = 0;
+      queue.logs.push({ date: nextGroup.date, status: 'saved', detail: 'Salva e confirmada no diário!' });
+      await addConfirmedDatesForDiary(queue.diaryKey, [nextGroup.date]);
+      await storageSetAsync({ [IESCOLAR_BATCH_QUEUE_KEY]: queue });
+      renderIescolarBatchHud(queue, `✅ ${nextGroup.date} salva!`);
+      if (queue.pendingGroups.length > 0 && !activeBatchAbortFlag) {
+        await new Promise(r => setTimeout(r, 1100));
+      }
+    } else {
+      const action = await handleAttemptFailure(
+        nextGroup,
+        errorDetail || 'Conteúdo não confirmado na tabela do iEscolar',
+        true
+      );
+      if (action === 'stop') return;
+    }
+  }
+
+  if (activeBatchAbortFlag) return;
+
+  queue.active = false;
+  queue.inFlightDate = undefined;
+  queue.inFlightGroup = undefined;
+  queue.currentDateAttempts = 0;
+  await storageRemoveAsync(IESCOLAR_BATCH_QUEUE_KEY);
+  renderIescolarBatchHud(queue, '✅ Todas as aulas da fila foram processadas!', true, false);
+  showIescolarToast(
+    `🎉 Lote concluído: ${queue.savedCount} salva(s), ${queue.skippedCount} já no diário, ${queue.failCount} falha(s).`,
+    queue.failCount > 0 && queue.savedCount === 0 ? 'error' : 'success'
+  );
+}
+
+/**
+ * Retoma automaticamente a fila de salvamento em lote após o recarregamento de página
+ * disparado pelo iEscolar ao gravar cada aula.
+ */
+export async function resumeIescolarBatchIfActive(): Promise<void> {
+  if (typeof document === 'undefined' || typeof chrome === 'undefined' || !chrome.storage?.local) return;
+
+  const res = await storageGetAsync<Record<string, any>>([IESCOLAR_BATCH_QUEUE_KEY]);
+  const queue: IescolarBatchQueueState | undefined = res[IESCOLAR_BATCH_QUEUE_KEY];
+  if (!queue || !queue.active) return;
+
+  // Descarta fila expirada (> 30 min)
+  if (Date.now() - (queue.startedAt || 0) > 30 * 60 * 1000) {
+    await storageRemoveAsync(IESCOLAR_BATCH_QUEUE_KEY);
+    return;
+  }
+
+  // Se caiu no login ou saiu da tela de Registro de Aula, encerra com segurança
+  const screen = detectIescolarScreen();
+  if (screen === 'login' || (screen !== 'registro_aula' && !document.querySelector('#formRegistroAula'))) {
+    await storageRemoveAsync(IESCOLAR_BATCH_QUEUE_KEY);
+    showIescolarToast('⏹️ Lote do iEscolar interrompido porque a página saiu do Registro de Aula.', 'info');
+    return;
+  }
+
+  // Confere se ainda estamos no mesmo diário
+  const currentDiary = detectIescolarDiaryInfo();
+  if (
+    queue.diary.disciplina &&
+    currentDiary.disciplina &&
+    !normalizeText(currentDiary.disciplina).includes(normalizeText(queue.diary.disciplina)) &&
+    !normalizeText(queue.diary.disciplina).includes(normalizeText(currentDiary.disciplina))
+  ) {
+    await storageRemoveAsync(IESCOLAR_BATCH_QUEUE_KEY);
+    showIescolarToast('⏹️ Lote interrompido: o diário aberto mudou.', 'info');
+    return;
+  }
+
+  // Aguarda CKEditor e tabela terminarem de inicializar após o reload
+  await waitForPrimeFacesAjaxIdle(3000);
+  await waitForConteudoEditorReady(3500);
+
+  // Reconcilia a aula cujo "Salvar" disparou o recarregamento da página
+  if (queue.inFlightDate) {
+    const tableDates = collectRegisteredDatesFromDOMTables();
+    const growl = readPrimeFacesGrowlState();
+    const rec = reconcileInFlightBatchDate(queue, tableDates, growl);
+
+    if (rec.status === 'saved' && rec.confirmedDate) {
+      queue.savedCount++;
+      queue.processedCount++;
+      queue.currentDateAttempts = 0;
+      queue.consecutiveFailures = 0;
+      queue.logs.push({ date: rec.confirmedDate, status: 'saved', detail: rec.detail });
+      await addConfirmedDatesForDiary(queue.diaryKey, [rec.confirmedDate]);
+    } else {
+      const retry = decideBatchRetryOutcome(queue.currentDateAttempts || 0);
+      if (retry.shouldRetry && queue.inFlightGroup) {
+        queue.pendingGroups.unshift(queue.inFlightGroup);
+        queue.currentDateAttempts = retry.nextAttempt;
+        queue.logs.push({
+          date: queue.inFlightDate,
+          status: 'error',
+          detail: `Tentativa ${retry.nextAttempt}/${IESCOLAR_MAX_ATTEMPTS_PER_DATE} falhou (${rec.detail}). Reenviando...`,
+        });
+      } else {
+        queue.failCount++;
+        queue.processedCount++;
+        queue.currentDateAttempts = 0;
+        queue.consecutiveFailures++;
+        queue.logs.push({
+          date: queue.inFlightDate,
+          status: 'error',
+          detail: `Falhou após ${IESCOLAR_MAX_ATTEMPTS_PER_DATE} tentativas (${rec.detail}).`,
+        });
+      }
+    }
+    queue.inFlightDate = undefined;
+    queue.inFlightGroup = undefined;
+    await storageSetAsync({ [IESCOLAR_BATCH_QUEUE_KEY]: queue });
+  }
+
+  // Se era a última aula da fila, finaliza com resumo!
+  if (queue.pendingGroups.length === 0 || queue.consecutiveFailures >= 3) {
+    queue.active = false;
+    await storageRemoveAsync(IESCOLAR_BATCH_QUEUE_KEY);
+    renderIescolarBatchHud(
+      queue,
+      queue.consecutiveFailures >= 3 ? 'Interrompido após falhas seguidas.' : '✅ Todas as aulas da fila foram salvas!',
+      true,
+      false
+    );
+    showIescolarToast(
+      `🎉 Lote concluído: ${queue.savedCount} salva(s), ${queue.skippedCount} já no diário, ${queue.failCount} falha(s).`,
+      'success'
+    );
+    return;
+  }
+
+  // Continua automaticamente para a próxima aula pendente!
+  renderIescolarBatchHud(queue, `🔄 Página atualizada! Continuando para ${queue.pendingGroups[0].date}...`);
+  await new Promise(r => setTimeout(r, 900));
+  await runIescolarPersistentBatch(queue);
 }
 
 /**
@@ -1152,8 +2781,61 @@ export function showIescolarPreviewModal(
   if (existing) existing.remove();
 
   const diaryInfo = detectIescolarDiaryInfo();
-  const registeredData = detectIescolarRegisteredDates();
+  const domRegisteredData = detectIescolarRegisteredDates();
   const matchResult = findMatchingSheetForIescolar(savedSheets, diaryInfo);
+
+  const diaryStorageKey =
+    normalizeText(`${diaryInfo.disciplina || ''}-${diaryInfo.serie || ''}-${diaryInfo.turma || ''}-${diaryInfo.turno || ''}`) ||
+    'default';
+
+  const locallyFilledDates = new Set<string>();
+  let activeFilter: 'pending' | 'done' = 'pending';
+  const batchExcludedDates = new Set<string>();
+  let isBatchRunning = false;
+  let stopBatchRequested = false;
+  let batchProgressState: {
+    current: number;
+    total: number;
+    currentDate: string;
+    savedCount: number;
+    skippedCount: number;
+    failCount: number;
+    logs: Array<{ date: string; status: 'saved' | 'skipped' | 'error'; detail: string }>;
+    finished: boolean;
+  } | null = null;
+
+  const getMergedRegisteredData = () => {
+    const mergedDates = new Set<string>(domRegisteredData.dates);
+    locallyFilledDates.forEach(d => mergedDates.add(d));
+    return {
+      dates: mergedDates,
+      uncertainDates: domRegisteredData.uncertainDates,
+    };
+  };
+
+  const persistDiaryFilledDates = () => {
+    if (typeof chrome === 'undefined' || !chrome.storage?.local) return;
+    chrome.storage.local.get(['iescolarConfirmedDatesByDiary_v2'], res => {
+      const map: Record<string, string[]> = res.iescolarConfirmedDatesByDiary_v2 || {};
+      const combined = new Set<string>(map[diaryStorageKey] || []);
+      domRegisteredData.dates.forEach(d => combined.add(d));
+      locallyFilledDates.forEach(d => combined.add(d));
+      map[diaryStorageKey] = Array.from(combined);
+      chrome.storage.local.set({ iescolarConfirmedDatesByDiary_v2: map });
+    });
+  };
+
+  const unmarkLocallyFilledDate = (dateStr: string) => {
+    locallyFilledDates.delete(dateStr);
+    domRegisteredData.dates.delete(dateStr);
+    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+      chrome.storage.local.get(['iescolarConfirmedDatesByDiary_v2'], res => {
+        const map: Record<string, string[]> = res.iescolarConfirmedDatesByDiary_v2 || {};
+        map[diaryStorageKey] = (map[diaryStorageKey] || []).filter(d => d !== dateStr);
+        chrome.storage.local.set({ iescolarConfirmedDatesByDiary_v2: map });
+      });
+    }
+  };
 
   let currentSheet = matchResult.sheet;
   let isAmbiguous = matchResult.isAmbiguous;
@@ -1179,13 +2861,150 @@ export function showIescolarPreviewModal(
 
   const renderModal = () => {
     const effectiveRequiresSelection = requiresSelection && !userExplicitlySelectedSheet;
+    const registeredData = getMergedRegisteredData();
     const previewGroups = currentSheet
       ? buildIescolarPreview(currentSheet.lessons, diaryInfo, registeredData)
       : [];
 
+    const pendingGroups = previewGroups.filter(g => g.status !== 'registrada');
+    const doneGroups = previewGroups.filter(g => g.status === 'registrada');
+    const visibleGroups = activeFilter === 'pending' ? pendingGroups : doneGroups;
+
     const readyCount = previewGroups.filter(g => g.status === 'pronta').length;
-    const regCount = previewGroups.filter(g => g.status === 'registrada').length;
+    const regCount = doneGroups.length;
     const confCount = previewGroups.filter(g => g.status === 'conferencia').length;
+    const batchSelectableGroups = pendingGroups.filter(g => g.status === 'pronta' || g.status === 'conferencia');
+    const selectedBatchGroups = batchSelectableGroups.filter(g => !batchExcludedDates.has(g.date));
+
+    // Modo de execução em lote em andamento ou relatório final do lote
+    if (batchProgressState) {
+      const bp = batchProgressState;
+      const pct = bp.total > 0 ? Math.round((bp.current / bp.total) * 100) : 0;
+      overlay.innerHTML = `
+        <div style="
+          width: 560px;
+          max-width: 94vw;
+          max-height: 86vh;
+          background: #09090b;
+          border: 1px solid #27272a;
+          border-radius: 14px;
+          box-shadow: 0 20px 50px rgba(0,0,0,0.85), 0 0 24px rgba(52, 211, 153, 0.2);
+          display: flex;
+          flex-direction: column;
+          overflow: hidden;
+        ">
+          <div style="padding: 14px 18px; background: #18181b; border-bottom: 1px solid #27272a; display: flex; justify-content: space-between; align-items: center;">
+            <div>
+              <h3 style="margin: 0; font-size: 14px; font-weight: 700; color: #f4f4f5;">
+                ${bp.finished ? '🎉 Registro Automático Concluído' : '🚀 Salvando Aulas Automaticamente no iEscolar'}
+              </h3>
+              <span style="font-size: 11px; color: #38bdf8; font-weight: 600;">${diaryInfo.label}</span>
+            </div>
+            ${bp.finished ? `<button id="ps-iescolar-batch-back" style="background: transparent; border: none; color: #a1a1aa; font-size: 22px; cursor: pointer;">&times;</button>` : ''}
+          </div>
+
+          <div style="padding: 16px 18px; display: flex; flex-direction: column; gap: 12px; overflow-y: auto;">
+            <div style="display: flex; justify-content: space-between; font-size: 12px; color: #e4e4e7;">
+              <span>${bp.finished ? (stopBatchRequested ? '⏹️ Interrompido pelo professor' : '✅ Fila finalizada') : `⏳ Processando ${bp.currentDate}...`}</span>
+              <strong>${bp.current} / ${bp.total} (${pct}%)</strong>
+            </div>
+            <div style="width: 100%; height: 8px; background: #27272a; border-radius: 999px; overflow: hidden;">
+              <div style="width: ${pct}%; height: 100%; background: linear-gradient(90deg, #0284c7, #34d399); transition: width 0.25s ease;"></div>
+            </div>
+
+            <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px;">
+              <div style="background: rgba(52, 211, 153, 0.12); border: 1px solid rgba(52, 211, 153, 0.3); border-radius: 6px; padding: 8px; text-align: center;">
+                <span style="font-size: 10px; color: #a1a1aa; display: block;">✅ Salvas</span>
+                <strong style="color: #34d399; font-size: 16px;">${bp.savedCount}</strong>
+              </div>
+              <div style="background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.3); border-radius: 6px; padding: 8px; text-align: center;">
+                <span style="font-size: 10px; color: #a1a1aa; display: block;">⏭️ Já no Diário</span>
+                <strong style="color: #38bdf8; font-size: 16px;">${bp.skippedCount}</strong>
+              </div>
+              <div style="background: rgba(239, 68, 68, 0.12); border: 1px solid rgba(239, 68, 68, 0.3); border-radius: 6px; padding: 8px; text-align: center;">
+                <span style="font-size: 10px; color: #a1a1aa; display: block;">⚠️ Falhas</span>
+                <strong style="color: #f87171; font-size: 16px;">${bp.failCount}</strong>
+              </div>
+            </div>
+
+            <div style="max-height: 220px; overflow-y: auto; background: #141416; border: 1px solid #27272a; border-radius: 8px; padding: 8px; display: flex; flex-direction: column; gap: 4px;">
+              ${bp.logs.length === 0
+                ? `<span style="font-size: 11px; color: #71717a;">Iniciando preenchimento e salvamento da primeira aula...</span>`
+                : bp.logs.slice().reverse().map(log => {
+                    const col = log.status === 'saved' ? '#34d399' : log.status === 'skipped' ? '#38bdf8' : '#f87171';
+                    const ico = log.status === 'saved' ? '✅' : log.status === 'skipped' ? '⏭️' : '⚠️';
+                    return `<div style="font-size: 11px; color: ${col}; padding: 4px 6px; border-bottom: 1px solid #1f1f23;">
+                      <strong>${ico} ${log.date}:</strong> ${log.detail}
+                    </div>`;
+                  }).join('')}
+            </div>
+          </div>
+
+          <div style="padding: 12px 18px; background: #18181b; border-top: 1px solid #27272a; display: flex; justify-content: flex-end; gap: 8px;">
+            ${!bp.finished ? `
+              <button id="ps-iescolar-batch-stop" style="
+                padding: 7px 14px;
+                border-radius: 6px;
+                background: #dc2626;
+                color: #fff;
+                border: none;
+                font-size: 11px;
+                font-weight: 700;
+                cursor: pointer;
+              ">
+                ${stopBatchRequested ? '⏳ Parando após a aula atual...' : '⏹️ Parar Lote'}
+              </button>
+            ` : `
+              <button id="ps-iescolar-batch-back-btn" style="
+                padding: 7px 14px;
+                border-radius: 6px;
+                background: #0284c7;
+                color: #fff;
+                border: none;
+                font-size: 11px;
+                font-weight: 700;
+                cursor: pointer;
+              ">
+                📋 Voltar ao Painel
+              </button>
+              <button id="ps-iescolar-batch-close-btn" style="
+                padding: 7px 14px;
+                border-radius: 6px;
+                background: #27272a;
+                color: #f4f4f5;
+                border: 1px solid #3f3f46;
+                font-size: 11px;
+                font-weight: 600;
+                cursor: pointer;
+              ">
+                Fechar
+              </button>
+            `}
+          </div>
+        </div>
+      `;
+
+      overlay.querySelector('#ps-iescolar-batch-stop')?.addEventListener('click', () => {
+        stopBatchRequested = true;
+        renderModal();
+      });
+      const backToList = () => {
+        batchProgressState = null;
+        isBatchRunning = false;
+        stopBatchRequested = false;
+        // Recarrega datas da tabela atualizada do DOM
+        const fresh = detectIescolarRegisteredDates();
+        fresh.dates.forEach(d => domRegisteredData.dates.add(d));
+        renderModal();
+      };
+      overlay.querySelector('#ps-iescolar-batch-back')?.addEventListener('click', backToList);
+      overlay.querySelector('#ps-iescolar-batch-back-btn')?.addEventListener('click', backToList);
+      overlay.querySelector('#ps-iescolar-batch-close-btn')?.addEventListener('click', () => {
+        overlay.remove();
+        if (onClose) onClose();
+      });
+      return;
+    }
 
     overlay.innerHTML = `
       <div style="
@@ -1300,42 +3119,113 @@ export function showIescolarPreviewModal(
             ` : '')}
           </div>
 
-          <!-- Resumo de Auditoria -->
+          <!-- Resumo de Auditoria (clicável para alternar Pendentes vs Já no Diário) -->
           <div style="display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px;">
-            <div style="background: rgba(52, 211, 153, 0.1); border: 1px solid rgba(52, 211, 153, 0.25); border-radius: 6px; padding: 6px 8px; text-align: center;">
-              <span style="font-size: 10px; color: #a1a1aa; display: block;">Prontas p/ Preencher</span>
+            <button type="button" id="ps-iescolar-tab-pending" style="
+              background: ${activeFilter === 'pending' ? 'rgba(52, 211, 153, 0.18)' : 'rgba(52, 211, 153, 0.06)'};
+              border: 1px solid ${activeFilter === 'pending' ? '#34d399' : 'rgba(52, 211, 153, 0.25)'};
+              border-radius: 6px;
+              padding: 6px 8px;
+              text-align: center;
+              cursor: pointer;
+            ">
+              <span style="font-size: 10px; color: #e4e4e7; display: block;">⏳ Pendentes</span>
               <strong style="color: #34d399; font-size: 15px;">${readyCount}</strong>
-            </div>
-            <div style="background: rgba(56, 189, 248, 0.1); border: 1px solid rgba(56, 189, 248, 0.25); border-radius: 6px; padding: 6px 8px; text-align: center;">
-              <span style="font-size: 10px; color: #a1a1aa; display: block;">Já no Diário</span>
+            </button>
+            <button type="button" id="ps-iescolar-tab-done" style="
+              background: ${activeFilter === 'done' ? 'rgba(56, 189, 248, 0.2)' : 'rgba(56, 189, 248, 0.06)'};
+              border: 1px solid ${activeFilter === 'done' ? '#38bdf8' : 'rgba(56, 189, 248, 0.25)'};
+              border-radius: 6px;
+              padding: 6px 8px;
+              text-align: center;
+              cursor: pointer;
+            ">
+              <span style="font-size: 10px; color: #e4e4e7; display: block;">✅ Já no Diário / Feitas</span>
               <strong style="color: #38bdf8; font-size: 15px;">${regCount}</strong>
-            </div>
-            <div style="background: rgba(234, 179, 8, 0.1); border: 1px solid rgba(234, 179, 8, 0.25); border-radius: 6px; padding: 6px 8px; text-align: center;">
-              <span style="font-size: 10px; color: #a1a1aa; display: block;">Em Conferência</span>
-              <strong style="color: #fde047; font-size: 15px;">${confCount}</strong>
-            </div>
+            </button>
+            <button type="button" id="ps-iescolar-resync-portal" style="
+              background: rgba(234, 179, 8, 0.1);
+              border: 1px solid rgba(234, 179, 8, 0.35);
+              border-radius: 6px;
+              padding: 6px 8px;
+              text-align: center;
+              cursor: pointer;
+            " title="Limpa a memória local e relê todos os meses do calendário do iEscolar (círculos azuis) para conferir exatamente o que foi salvo">
+              <span style="font-size: 10px; color: #fde047; display: block; font-weight: 700;">🔄 Conferir Portal</span>
+              <strong style="color: #fef08a; font-size: 11px;">Sincronizar Real</strong>
+            </button>
           </div>
 
-          <!-- Instruções de Fluxo -->
-          <div style="background: rgba(56, 189, 248, 0.06); border: 1px solid rgba(56, 189, 248, 0.2); border-radius: 6px; padding: 8px 10px; font-size: 11px; color: #38bdf8; line-height: 1.4;">
-            💡 <strong>Fluxo de Preenchimento:</strong> Escolha uma data e clique em <strong>Preencher</strong>. A extensão preencherá os campos na tela do iEscolar e você revisa os dados antes de clicar em Salvar/Gravar.
-          </div>
+          <!-- Barra de Salvamento Automático em Lote (aba Pendentes) -->
+          ${activeFilter === 'pending' && !effectiveRequiresSelection && batchSelectableGroups.length > 0 ? `
+            <div style="
+              background: linear-gradient(135deg, rgba(16, 185, 129, 0.12) 0%, rgba(2, 132, 199, 0.12) 100%);
+              border: 1px solid rgba(52, 211, 153, 0.35);
+              border-radius: 8px;
+              padding: 10px 12px;
+              display: flex;
+              flex-direction: column;
+              gap: 8px;
+            ">
+              <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
+                <div>
+                  <strong style="font-size: 12px; color: #f4f4f5; display: block;">
+                    🚀 Salvamento Automático em Lote
+                  </strong>
+                  <span style="font-size: 10px; color: #a1a1aa;">
+                    Preenche e clica em <strong>Salvar</strong> no iEscolar para cada data marcada abaixo (com botão Parar)
+                  </span>
+                </div>
+                <div style="display: flex; gap: 4px;">
+                  <button type="button" id="ps-iescolar-select-all" style="font-size: 10px; padding: 3px 7px; border-radius: 4px; background: #27272a; border: 1px solid #3f3f46; color: #34d399; cursor: pointer;">Todas</button>
+                  <button type="button" id="ps-iescolar-select-none" style="font-size: 10px; padding: 3px 7px; border-radius: 4px; background: #27272a; border: 1px solid #3f3f46; color: #a1a1aa; cursor: pointer;">Nenhuma</button>
+                </div>
+              </div>
+              <button
+                type="button"
+                id="ps-iescolar-batch-start"
+                ${selectedBatchGroups.length === 0 ? 'disabled' : ''}
+                style="
+                  width: 100%;
+                  padding: 8px 12px;
+                  border-radius: 6px;
+                  background: ${selectedBatchGroups.length > 0 ? 'linear-gradient(135deg, #059669 0%, #0284c7 100%)' : '#27272a'};
+                  color: ${selectedBatchGroups.length > 0 ? '#ffffff' : '#71717a'};
+                  border: none;
+                  font-size: 12px;
+                  font-weight: 700;
+                  cursor: ${selectedBatchGroups.length > 0 ? 'pointer' : 'not-allowed'};
+                "
+              >
+                🚀 Preencher e Salvar ${selectedBatchGroups.length} Aula(s) Selecionada(s) Automaticamente
+              </button>
+            </div>
+          ` : `
+            <!-- Instruções de Fluxo -->
+            <div style="background: rgba(56, 189, 248, 0.06); border: 1px solid rgba(56, 189, 248, 0.2); border-radius: 6px; padding: 8px 10px; font-size: 11px; color: #38bdf8; line-height: 1.4;">
+              ${activeFilter === 'pending'
+                ? '💡 <strong>Pendentes:</strong> Escolha uma data e clique em <strong>Preencher</strong> (manual) ou <strong>Salvar</strong> (automático).'
+                : '✅ <strong>Já no Diário / Feitas:</strong> Aulas detectadas no diário ou já preenchidas. Se esqueceu de salvar alguma, clique em <strong>Refazer</strong>.'}
+            </div>
+          `}
 
           <!-- Lista de Datas Agrupadas -->
           <div style="display: flex; flex-direction: column; gap: 8px; margin-top: 4px;">
-            ${previewGroups.length === 0 ? `
+            ${visibleGroups.length === 0 ? `
               <div style="text-align: center; padding: 30px 10px; color: #a1a1aa; font-size: 12px; background: #141416; border-radius: 8px; border: 1px solid #27272a;">
-                <p>Nenhuma aula identificada para preenchimento até a data de hoje.</p>
-                <span style="font-size: 10px; color: #71717a;">Datas futuras da planilha são preservadas para as próximas execuções.</span>
+                ${activeFilter === 'pending'
+                  ? `<p style="color: #34d399; font-weight: 700;">🎉 Todas as aulas até a data de hoje já foram preenchidas/registradas!</p>
+                     <span style="font-size: 10px; color: #71717a;">Datas futuras da planilha são preservadas para as próximas execuções.</span>`
+                  : `<p>Nenhuma aula registrada ou preenchida ainda neste diário.</p>`}
               </div>
-            ` : previewGroups.map((g, i) => {
+            ` : visibleGroups.map((g, i) => {
               const isReady = g.status === 'pronta';
               const isReg = g.status === 'registrada';
               const isConf = g.status === 'conferencia';
 
               const badgeColor = isReady ? '#34d399' : isReg ? '#38bdf8' : isConf ? '#fde047' : '#ef4444';
               const badgeBg = isReady ? 'rgba(52, 211, 153, 0.15)' : isReg ? 'rgba(56, 189, 248, 0.15)' : isConf ? 'rgba(234, 179, 8, 0.15)' : 'rgba(239, 68, 68, 0.15)';
-              const badgeLabel = isReady ? 'PRONTA' : isReg ? 'JÁ REGISTRADA' : isConf ? 'CONFERÊNCIA' : 'INCOMPATÍVEL';
+              const badgeLabel = isReady ? 'PRONTA' : isReg ? 'FEITA / NO DIÁRIO' : isConf ? 'CONFERÊNCIA' : 'INCOMPATÍVEL';
 
               return `
                 <div style="
@@ -1347,8 +3237,18 @@ export function showIescolarPreviewModal(
                   flex-direction: column;
                   gap: 6px;
                 ">
-                  <div style="display: flex; justify-content: space-between; align-items: center;">
-                    <div style="display: flex; align-items: center; gap: 8px;">
+                  <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px;">
+                    <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                      ${(isReady || isConf) && !effectiveRequiresSelection ? `
+                        <input
+                          type="checkbox"
+                          class="ps-iescolar-batch-chk"
+                          data-date="${g.date}"
+                          ${!batchExcludedDates.has(g.date) ? 'checked' : ''}
+                          style="width: 14px; height: 14px; accent-color: #34d399; cursor: pointer;"
+                          title="Incluir no salvamento automático em lote"
+                        />
+                      ` : ''}
                       <span style="
                         font-size: 10px;
                         font-weight: 700;
@@ -1395,27 +3295,81 @@ export function showIescolarPreviewModal(
                         🔒 Selecione a Aba Acima
                       </button>
                     ` : (isReady || isConf ? `
-                      <button
-                        type="button"
-                        class="ps-iescolar-fill-btn"
-                        data-idx="${i}"
-                        style="
-                          padding: 5px 12px;
-                          border-radius: 5px;
-                          background: #34d399;
-                          color: #09090b;
-                          border: none;
-                          font-size: 11px;
-                          font-weight: 700;
-                          cursor: pointer;
-                          display: flex;
-                          align-items: center;
-                          gap: 4px;
-                          transition: all 0.15s ease;
-                        "
-                      >
-                        ⚡ Preencher
-                      </button>
+                      <div style="display: flex; gap: 6px; align-items: center;">
+                        <button
+                          type="button"
+                          class="ps-iescolar-fill-btn"
+                          data-idx="${i}"
+                          style="
+                            padding: 5px 10px;
+                            border-radius: 5px;
+                            background: #27272a;
+                            color: #e4e4e7;
+                            border: 1px solid #3f3f46;
+                            font-size: 11px;
+                            font-weight: 600;
+                            cursor: pointer;
+                          "
+                          title="Apenas preencher os campos para revisão manual"
+                        >
+                          ⚡ Preencher
+                        </button>
+                        <button
+                          type="button"
+                          class="ps-iescolar-save-one-btn"
+                          data-idx="${i}"
+                          style="
+                            padding: 5px 11px;
+                            border-radius: 5px;
+                            background: #34d399;
+                            color: #09090b;
+                            border: none;
+                            font-size: 11px;
+                            font-weight: 700;
+                            cursor: pointer;
+                          "
+                          title="Preencher e clicar em Salvar automaticamente no iEscolar"
+                        >
+                          💾 Salvar
+                        </button>
+                      </div>
+                    ` : isReg ? `
+                      <div style="display: flex; gap: 6px; align-items: center;">
+                        <button
+                          type="button"
+                          class="ps-iescolar-unmark-btn"
+                          data-date="${g.date}"
+                          style="
+                            padding: 4px 8px;
+                            border-radius: 5px;
+                            background: transparent;
+                            color: #a1a1aa;
+                            border: 1px solid #3f3f46;
+                            font-size: 10px;
+                            cursor: pointer;
+                          "
+                          title="Mover de volta para a aba Pendentes"
+                        >
+                          ↩️ Pendente
+                        </button>
+                        <button
+                          type="button"
+                          class="ps-iescolar-fill-btn"
+                          data-idx="${i}"
+                          style="
+                            padding: 4px 10px;
+                            border-radius: 5px;
+                            background: rgba(56, 189, 248, 0.15);
+                            color: #38bdf8;
+                            border: 1px solid rgba(56, 189, 248, 0.4);
+                            font-size: 10px;
+                            font-weight: 700;
+                            cursor: pointer;
+                          "
+                        >
+                          🔄 Refazer
+                        </button>
+                      </div>
                     ` : `
                       <span style="font-size: 10px; color: #71717a;">Não selecionável</span>
                     `)}
@@ -1479,6 +3433,53 @@ export function showIescolarPreviewModal(
     overlay.querySelector('#ps-iescolar-btn-close')?.addEventListener('click', closeHandler);
     overlay.querySelector('#ps-iescolar-btn-footer-close')?.addEventListener('click', closeHandler);
 
+    overlay.querySelector('#ps-iescolar-tab-pending')?.addEventListener('click', () => {
+      activeFilter = 'pending';
+      renderModal();
+    });
+    overlay.querySelector('#ps-iescolar-tab-done')?.addEventListener('click', () => {
+      activeFilter = 'done';
+      renderModal();
+    });
+
+    // Conferência real: limpa o cache local deste diário e lê todos os meses do calendário do iEscolar (círculos azuis)
+    overlay.querySelector('#ps-iescolar-resync-portal')?.addEventListener('click', async () => {
+      const btn = overlay.querySelector<HTMLButtonElement>('#ps-iescolar-resync-portal');
+      if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = `<span style="font-size: 10px; color: #fde047; display: block;">⏳ Lendo...</span><strong style="color: #fef08a; font-size: 11px;">Aguarde</strong>`;
+      }
+
+      // Oculta temporariamente o modal para não atrapalhar visualmente o scan do calendário
+      overlay.style.display = 'none';
+      const scanRes = await scanIescolarCalendarDates();
+      overlay.style.display = 'flex';
+
+      if (scanRes.success) {
+        locallyFilledDates.clear();
+        domRegisteredData.dates.clear();
+        scanRes.registeredDates.forEach(item => {
+          domRegisteredData.dates.add(item.date);
+          locallyFilledDates.add(item.date);
+        });
+        // Sobrescreve o cache local deste diário com a verdade exata do portal
+        const res = await storageGetAsync<Record<string, any>>([IESCOLAR_CONFIRMED_KEY]);
+        const map: Record<string, string[]> = res[IESCOLAR_CONFIRMED_KEY] || {};
+        map[diaryStorageKey] = Array.from(domRegisteredData.dates);
+        await storageSetAsync({ [IESCOLAR_CONFIRMED_KEY]: map });
+
+        activeFilter = 'pending';
+        showIescolarToast(
+          `✅ Conferência real concluída! ${scanRes.registeredDates.length} aula(s) realmente salva(s) no portal e ${scanRes.pendingDates.length} pendente(s).`,
+          'success'
+        );
+      } else {
+        showIescolarToast(`⚠️ ${scanRes.error || 'Não foi possível conferir o calendário.'}`, 'error');
+      }
+
+      renderModal();
+    });
+
     // Seletor de abas
     const selectEl = overlay.querySelector<HTMLSelectElement>('#ps-iescolar-sheet-select');
     if (selectEl) {
@@ -1493,11 +3494,104 @@ export function showIescolarPreviewModal(
       });
     }
 
-    // Botões de Preenchimento Individual
+    // Botão para mover de volta para Pendentes
+    overlay.querySelectorAll('.ps-iescolar-unmark-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const dStr = btn.getAttribute('data-date');
+        if (dStr) {
+          unmarkLocallyFilledDate(dStr);
+          renderModal();
+        }
+      });
+    });
+
+    // Checkboxes e controles do Lote
+    overlay.querySelectorAll('.ps-iescolar-batch-chk').forEach(chk => {
+      chk.addEventListener('change', () => {
+        const dStr = chk.getAttribute('data-date');
+        if (!dStr) return;
+        if ((chk as HTMLInputElement).checked) {
+          batchExcludedDates.delete(dStr);
+        } else {
+          batchExcludedDates.add(dStr);
+        }
+        renderModal();
+      });
+    });
+
+    overlay.querySelector('#ps-iescolar-select-all')?.addEventListener('click', () => {
+      batchExcludedDates.clear();
+      renderModal();
+    });
+
+    overlay.querySelector('#ps-iescolar-select-none')?.addEventListener('click', () => {
+      batchSelectableGroups.forEach(g => batchExcludedDates.add(g.date));
+      renderModal();
+    });
+
+    // Iniciar Salvamento Automático em Lote (resiliente a recarregamento de página)
+    overlay.querySelector('#ps-iescolar-batch-start')?.addEventListener('click', async () => {
+      if (isBatchRunning || selectedBatchGroups.length === 0) return;
+      const confirmed = window.confirm(
+        `Deseja preencher e SALVAR automaticamente ${selectedBatchGroups.length} aula(s) no iEscolar (${diaryInfo.label})?\n\nMesmo que o iEscolar recarregue a página a cada aula, a extensão continuará automaticamente até concluir (você pode clicar em "Parar Lote" a qualquer momento).`
+      );
+      if (!confirmed) return;
+
+      const newQueue: IescolarBatchQueueState = {
+        active: true,
+        diaryKey: diaryStorageKey,
+        diary: diaryInfo,
+        total: selectedBatchGroups.length,
+        processedCount: 0,
+        savedCount: 0,
+        skippedCount: 0,
+        failCount: 0,
+        consecutiveFailures: 0,
+        currentDateAttempts: 0,
+        pendingGroups: selectedBatchGroups.map(g => ({ ...g })),
+        logs: [],
+        startedAt: Date.now(),
+      };
+
+      await storageSetAsync({ [IESCOLAR_BATCH_QUEUE_KEY]: newQueue });
+      overlay.remove();
+      runIescolarPersistentBatch(newQueue);
+    });
+
+    // Botão individual: Preencher e Salvar 1 aula automaticamente (resiliente a reload)
+    overlay.querySelectorAll('.ps-iescolar-save-one-btn').forEach(btn => {
+      btn.addEventListener('click', async () => {
+        const idx = parseInt(btn.getAttribute('data-idx') || '0', 10);
+        const targetGroup = visibleGroups[idx];
+        if (!targetGroup) return;
+
+        const singleQueue: IescolarBatchQueueState = {
+          active: true,
+          diaryKey: diaryStorageKey,
+          diary: diaryInfo,
+          total: 1,
+          processedCount: 0,
+          savedCount: 0,
+          skippedCount: 0,
+          failCount: 0,
+          consecutiveFailures: 0,
+          currentDateAttempts: 0,
+          pendingGroups: [{ ...targetGroup }],
+          logs: [],
+          startedAt: Date.now(),
+        };
+
+        await storageSetAsync({ [IESCOLAR_BATCH_QUEUE_KEY]: singleQueue });
+        overlay.remove();
+        runIescolarPersistentBatch(singleQueue);
+      });
+    });
+
+    // Botões de Preenchimento Individual (somente preencher, modo revisão manual)
     overlay.querySelectorAll('.ps-iescolar-fill-btn').forEach(btn => {
       btn.addEventListener('click', async () => {
         const idx = parseInt(btn.getAttribute('data-idx') || '0', 10);
-        const targetGroup = previewGroups[idx];
+        const targetGroup = visibleGroups[idx];
         if (!targetGroup) return;
 
         btn.setAttribute('disabled', 'true');
@@ -1506,6 +3600,8 @@ export function showIescolarPreviewModal(
         const fillRes = await fillIescolarSingleDate(targetGroup, diaryInfo);
 
         if (fillRes.success) {
+          locallyFilledDates.add(targetGroup.date);
+          persistDiaryFilledDates();
           overlay.remove();
           showIescolarToast(fillRes.message, 'success');
           if (fillRes.unmappedWarnings && fillRes.unmappedWarnings.length > 0) {
@@ -1524,6 +3620,27 @@ export function showIescolarPreviewModal(
 
   renderModal();
   document.body.appendChild(overlay);
+
+  // Carrega histórico local de datas confirmadas deste diário (limpa chave v1 legada se existir)
+  if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+    chrome.storage.local.remove('iescolarFilledDatesByDiary');
+    chrome.storage.local.get(['iescolarConfirmedDatesByDiary_v2'], res => {
+      const saved: string[] = res.iescolarConfirmedDatesByDiary_v2?.[diaryStorageKey] || [];
+      let changed = false;
+      for (const d of saved) {
+        if (!locallyFilledDates.has(d)) {
+          locallyFilledDates.add(d);
+          changed = true;
+        }
+      }
+      if (domRegisteredData.dates.size > 0) {
+        persistDiaryFilledDates();
+      }
+      if (changed) {
+        renderModal();
+      }
+    });
+  }
 }
 
 /**
@@ -2010,5 +4127,498 @@ export function scrapeIescolarDiariesFromDOM(source?: {
     diaries,
     message: `${diaries.length} diário(s) encontrado(s) e sincronizado(s) com sucesso do iEscolar!`,
   };
+}
+
+/**
+ * Gera um nome de aba Excel (<= 31 caracteres) ideal para casar automaticamente
+ * com o diário do iEscolar (preservando o numeral romano do ciclo, ex: " - IV").
+ */
+export function getRecommendedIescolarSheetName(diary: IescolarDiaryInfo): string {
+  const formatTitle = (s: string) =>
+    s
+      .trim()
+      .toLowerCase()
+      .split(/\s+/)
+      .map(w => {
+        const up = w.toUpperCase();
+        if (['I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X'].includes(up)) return up;
+        if (['de', 'da', 'do', 'das', 'dos', 'e'].includes(w)) return w;
+        return w.charAt(0).toUpperCase() + w.slice(1);
+      })
+      .join(' ');
+
+  const disc = diary.disciplina ? formatTitle(diary.disciplina) : 'Diário';
+  const rawSuffix = diary.ciclo
+    ? diary.ciclo
+    : diary.serie
+    ? formatTitle(diary.serie)
+    : '';
+
+  const sanitizedDisc = disc.replace(/[\\/?*[\]:]/g, '').trim();
+  const cleanSuffix = rawSuffix.replace(/[\\/?*[\]:]/g, '').trim();
+  const sanitizedSuffix = cleanSuffix ? ` - ${cleanSuffix}` : '';
+
+  const maxDiscLen = Math.max(8, 31 - sanitizedSuffix.length);
+  const trimmedDisc = sanitizedDisc.length > maxDiscLen
+    ? sanitizedDisc.slice(0, maxDiscLen).trim()
+    : sanitizedDisc;
+
+  return `${trimmedDisc}${sanitizedSuffix}`.slice(0, 31);
+}
+
+/**
+ * Percorre os meses do calendário inline do diário aberto no iEscolar (Jan a Dez do ano letivo)
+ * e extrai exatamente os dias habilitados (em negrito/clicáveis no sistema).
+ */
+export async function scanIescolarCalendarDates(): Promise<IescolarCalendarScanResult> {
+  const diary = detectIescolarDiaryInfo();
+  const recommendedSheetName = getRecommendedIescolarSheetName(diary);
+  const marizopolisToday = getMarizopolisCurrentDate();
+  const defaultYear = marizopolisToday.getFullYear();
+
+  const emptyResult = (error: string): IescolarCalendarScanResult => ({
+    success: false,
+    diary,
+    recommendedSheetName,
+    year: defaultYear,
+    dates: [],
+    pendingDates: [],
+    registeredDates: [],
+    futureDates: [],
+    error,
+  });
+
+  if (typeof document === 'undefined') {
+    return emptyResult('Ambiente DOM indisponível.');
+  }
+
+  const form =
+    document.querySelector<HTMLElement>('#formRegistroAula') ||
+    document.querySelector<HTMLElement>('form[id*="RegistroAula"]') ||
+    document.body;
+
+  const getCalendar = () =>
+    form.querySelector<HTMLElement>('.ui-datepicker-inline, .p-datepicker-inline, .ui-datepicker, .p-datepicker');
+
+  const initialCal = getCalendar();
+  if (!initialCal) {
+    return emptyResult('Abra a tela de Registro de Aula de um diário no iEscolar para capturar as datas reais do calendário.');
+  }
+
+  const initialHeader = readCalendarHeaderMonthYear(initialCal);
+  const targetYear = initialHeader?.year || defaultYear;
+
+  // Coleta datas já registradas na tabela inferior (#dataTableRegistroAula — somente coluna "Data Aula")
+  const tableRegisteredDates = collectRegisteredDatesFromDOMTables();
+
+  // 1. Voltar até o primeiro mês disponível do ano letivo (Janeiro)
+  showIescolarToast(`📅 Lendo calendário de ${diary.disciplina || 'diário'} (${targetYear})...`, 'info');
+  for (let i = 0; i < 12; i++) {
+    const cal = getCalendar();
+    if (!cal) break;
+    const cur = readCalendarHeaderMonthYear(cal);
+    if (!cur || cur.year < targetYear || (cur.year === targetYear && cur.month === 0)) break;
+
+    const prevBtn = cal.querySelector<HTMLElement>('.ui-datepicker-prev, .p-datepicker-prev, a[data-handler="prev"]');
+    if (!prevBtn || prevBtn.classList.contains('ui-state-disabled') || prevBtn.classList.contains('p-disabled')) break;
+
+    const beforeKey = `${cur.year}-${cur.month}`;
+    prevBtn.click();
+    await new Promise(r => setTimeout(r, 260));
+    await waitForPrimeFacesAjaxIdle(1200);
+
+    const afterCal = getCalendar();
+    const after = afterCal ? readCalendarHeaderMonthYear(afterCal) : null;
+    if (!after || `${after.year}-${after.month}` === beforeKey || after.year < targetYear) {
+      // Se passou para o ano anterior, avança 1 mês de volta
+      if (after && after.year < targetYear && afterCal) {
+        const nextBtn = afterCal.querySelector<HTMLElement>('.ui-datepicker-next, .p-datepicker-next, a[data-handler="next"]');
+        nextBtn?.click();
+        await new Promise(r => setTimeout(r, 260));
+      }
+      break;
+    }
+  }
+
+  // 2. Percorrer mês a mês até Dezembro coletando todos os dias habilitados
+  const foundMap = new Map<string, IescolarScannedDate>();
+
+  for (let step = 0; step < 12; step++) {
+    const cal = getCalendar();
+    if (!cal) break;
+    const cur = readCalendarHeaderMonthYear(cal);
+    if (!cur || cur.year > targetYear) break;
+
+    if (cur.year === targetYear) {
+      showIescolarToast(`📅 Lendo ${PT_MONTHS_LABEL[cur.month]}/${cur.year}...`, 'info');
+      const cells = Array.from(
+        cal.querySelectorAll<HTMLElement>('.ui-datepicker-calendar td, .p-datepicker-calendar td, table[class*="calendar"] td')
+      );
+
+      for (const cell of cells) {
+        if (isCalendarDayCellDisabled(cell)) continue;
+        const inner = cell.querySelector<HTMLElement>('a, span');
+        const dayNum = parseInt((inner?.textContent || cell.textContent || '').trim(), 10);
+        if (isNaN(dayNum) || dayNum < 1 || dayNum > 31) continue;
+
+        const dd = String(dayNum).padStart(2, '0');
+        const mm = String(cur.month + 1).padStart(2, '0');
+        const dateStr = `${dd}/${mm}/${cur.year}`;
+        const isoDate = `${cur.year}-${mm}-${dd}`;
+        const dateObj = new Date(cur.year, cur.month, dayNum);
+        const weekdayIndex = dateObj.getDay();
+        const weekday = PT_WEEKDAYS[weekdayIndex] || '';
+        const alreadyRegistered = isCalendarDayCellRegistered(cell, dateStr, tableRegisteredDates);
+        const isFuture = dateObj > marizopolisToday;
+
+        foundMap.set(isoDate, {
+          date: dateStr,
+          isoDate,
+          weekday,
+          weekdayIndex,
+          lessonsCount: 1,
+          alreadyRegistered,
+          isFuture,
+        });
+      }
+    }
+
+    if (cur.year === targetYear && cur.month === 11) break;
+
+    const nextBtn = cal.querySelector<HTMLElement>('.ui-datepicker-next, .p-datepicker-next, a[data-handler="next"]');
+    if (!nextBtn || nextBtn.classList.contains('ui-state-disabled') || nextBtn.classList.contains('p-disabled')) break;
+
+    const beforeKey = `${cur.year}-${cur.month}`;
+    nextBtn.click();
+    await new Promise(r => setTimeout(r, 280));
+    await waitForPrimeFacesAjaxIdle(1200);
+
+    const afterCal = getCalendar();
+    const after = afterCal ? readCalendarHeaderMonthYear(afterCal) : null;
+    if (!after || `${after.year}-${after.month}` === beforeKey || after.year > targetYear) break;
+  }
+
+  const dates = Array.from(foundMap.values()).sort((a, b) => a.isoDate.localeCompare(b.isoDate));
+
+  // 2.5. Amostragem inteligente: escolhe preferencialmente 1 dia NÃO registrado do mês atualmente visível
+  // (ou o mais recente) para cada dia da semana, clica nele e aguarda os chips de "* Aula(s):" atualizarem!
+  const weekdayLessonsMap: Record<number, number> = {};
+  const sampleByWeekday = new Map<number, IescolarScannedDate>();
+  const currentCalAtEnd = getCalendar();
+  const currentHeaderAtEnd = currentCalAtEnd ? readCalendarHeaderMonthYear(currentCalAtEnd) : null;
+
+  // Ordena candidatos: 1º não registrados no mês atual, 2º não registrados mais recentes, 3º qualquer data
+  const orderedForSampling = [...dates].sort((a, b) => {
+    const aUnreg = a.alreadyRegistered ? 1 : 0;
+    const bUnreg = b.alreadyRegistered ? 1 : 0;
+    if (aUnreg !== bUnreg) return aUnreg - bUnreg;
+
+    if (currentHeaderAtEnd) {
+      const targetPrefix = `${currentHeaderAtEnd.year}-${String(currentHeaderAtEnd.month + 1).padStart(2, '0')}`;
+      const aInCur = a.isoDate.startsWith(targetPrefix) ? 0 : 1;
+      const bInCur = b.isoDate.startsWith(targetPrefix) ? 0 : 1;
+      if (aInCur !== bInCur) return aInCur - bInCur;
+    }
+
+    // Mais recentes primeiro (próximos de Dezembro, onde terminou a varredura)
+    return b.isoDate.localeCompare(a.isoDate);
+  });
+
+  for (const d of orderedForSampling) {
+    const wIdx = d.weekdayIndex ?? -1;
+    if (wIdx >= 0 && !sampleByWeekday.has(wIdx)) {
+      sampleByWeekday.set(wIdx, d);
+    }
+  }
+
+  const readCheckAulasSnapshot = (): { count: number; signature: string } => {
+    // 1. Chips visíveis do p:selectCheckboxMenu multiple="true" (ex: "NOITE - Aula 4 - LINGUAGEM MATEMÁTICA")
+    const tokenLabels = Array.from(
+      document.querySelectorAll<HTMLElement>(
+        '[id*="checkAulas"] .ui-selectcheckboxmenu-token-label, [id*="checkAulas"] .ui-selectcheckboxmenu-token'
+      )
+    );
+    // Evita contar token + token-label duplicados se ambos existirem
+    const uniqueTokens = Array.from(
+      document.querySelectorAll<HTMLElement>('[id*="checkAulas"] .ui-selectcheckboxmenu-token')
+    );
+    if (uniqueTokens.length > 0) {
+      const sig = uniqueTokens.map(t => (t.textContent || '').trim()).join('|');
+      return { count: uniqueTokens.length, signature: sig };
+    }
+    if (tokenLabels.length > 0) {
+      const sig = tokenLabels.map(t => (t.textContent || '').trim()).join('|');
+      return { count: tokenLabels.length, signature: sig };
+    }
+
+    // 2. Inputs internos de checkAulas (busca no document inteiro pois o painel PrimeFaces pode estar no body)
+    const inputs = Array.from(document.querySelectorAll<HTMLInputElement>('input[id*="checkAulas:"]')).filter(
+      inp => !inp.id.endsWith('_focus')
+    );
+    if (inputs.length > 0) {
+      const sig = inputs
+        .map(inp => {
+          const lbl = findLabelForCheckbox(inp, document);
+          return `${inp.id}:${(lbl?.textContent || '').trim()}`;
+        })
+        .join('|');
+      return { count: inputs.length, signature: sig };
+    }
+
+    return { count: 1, signature: '' };
+  };
+
+  for (const [wIdx, sampleDate] of sampleByWeekday.entries()) {
+    const liveForm =
+      document.querySelector<HTMLElement>('#formRegistroAula') ||
+      document.querySelector<HTMLElement>('form[id*="RegistroAula"]') ||
+      document.body;
+    const beforeSnap = readCheckAulasSnapshot();
+    showIescolarToast(`🔎 Conferindo nº de aulas em ${sampleDate.weekday} (${sampleDate.date})...`, 'info');
+    const clickRes = await selectIescolarCalendarDate(sampleDate.date, liveForm);
+    if (clickRes.ok) {
+      // Aguarda os chips de "* Aula(s):" atualizarem de fato após o clique na nova data
+      const waitDeadline = Date.now() + 2600;
+      let snap = readCheckAulasSnapshot();
+      while (Date.now() < waitDeadline) {
+        await waitForPrimeFacesAjaxIdle(1200);
+        snap = readCheckAulasSnapshot();
+        if (snap.signature && snap.signature !== beforeSnap.signature) {
+          break;
+        }
+        await new Promise(r => setTimeout(r, 200));
+      }
+      weekdayLessonsMap[wIdx] = Math.max(1, snap.count);
+    }
+  }
+
+  for (const d of dates) {
+    const wIdx = d.weekdayIndex ?? -1;
+    if (wIdx >= 0 && weekdayLessonsMap[wIdx]) {
+      d.lessonsCount = weekdayLessonsMap[wIdx];
+    }
+  }
+
+  const shortWeekdays = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
+  const weekdayLessonsSummary = Object.entries(weekdayLessonsMap)
+    .sort((a, b) => Number(a[0]) - Number(b[0]))
+    .map(([w, cnt]) => `${shortWeekdays[Number(w)] || w}: ${cnt} ${cnt > 1 ? 'aulas' : 'aula'}`)
+    .join(' · ');
+
+  // 3. Tentar restaurar o calendário para o mês inicial do professor
+  if (initialHeader) {
+    for (let step = 0; step < 12; step++) {
+      const cal = getCalendar();
+      if (!cal) break;
+      const cur = readCalendarHeaderMonthYear(cal);
+      if (!cur || (cur.year === initialHeader.year && cur.month === initialHeader.month)) break;
+      const curTotal = cur.year * 12 + cur.month;
+      const initTotal = initialHeader.year * 12 + initialHeader.month;
+      const btn = curTotal > initTotal
+        ? cal.querySelector<HTMLElement>('.ui-datepicker-prev, .p-datepicker-prev, a[data-handler="prev"]')
+        : cal.querySelector<HTMLElement>('.ui-datepicker-next, .p-datepicker-next, a[data-handler="next"]');
+      if (!btn || btn.classList.contains('ui-state-disabled')) break;
+      btn.click();
+      await new Promise(r => setTimeout(r, 200));
+    }
+  }
+
+  const registeredDates = dates.filter(d => d.alreadyRegistered);
+  const futureDates = dates.filter(d => d.isFuture);
+  const pendingDates = dates.filter(d => !d.alreadyRegistered && !d.isFuture);
+
+  const result: IescolarCalendarScanResult = {
+    success: dates.length > 0,
+    diary,
+    recommendedSheetName,
+    year: targetYear,
+    dates,
+    pendingDates,
+    registeredDates,
+    futureDates,
+    weekdayLessonsMap,
+    weekdayLessonsSummary: weekdayLessonsSummary || undefined,
+    error: dates.length === 0 ? 'Nenhuma data habilitada foi encontrada no calendário deste diário.' : undefined,
+  };
+
+  if (result.success) {
+    const summaryNote = weekdayLessonsSummary ? ` (${weekdayLessonsSummary})` : '';
+    showIescolarToast(
+      `✅ ${dates.length} data(s) real(is) capturada(s) de ${diary.disciplina || 'diário'}${summaryNote}!`,
+      'success'
+    );
+    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+      chrome.storage.local.set({ lastIescolarCalendarScan: result });
+    }
+  } else {
+    showIescolarToast(`⚠️ ${result.error}`, 'error');
+  }
+
+  return result;
+}
+
+/**
+ * Monta um prompt unificado para ChatGPT ou Gemini gerar UMA ÚNICA planilha (.xlsx ou tabelas)
+ * contendo 1 ou múltiplos diários capturados, respeitando a quantidade exata de aulas de cada dia
+ * (ex: 2 aulas na quarta, 3 aulas na quinta).
+ */
+export function buildMultiDiaryIescolarAiPrompt(
+  scans: IescolarCalendarScanResult[],
+  options?: {
+    targetAi?: 'chatgpt' | 'gemini';
+    onlyPending?: boolean;
+    overrideLessonsPerDay?: number; // opcional; quando omitido, usa a quantidade real detectada por dia!
+  }
+): string {
+  const targetAi = options?.targetAi || 'chatgpt';
+  const isMulti = scans.length > 1;
+
+  const diarySections = scans.map((scan, sIdx) => {
+    const listToUse = options?.onlyPending && scan.pendingDates.length > 0
+      ? scan.pendingDates
+      : scan.dates;
+
+    let totalLessons = 0;
+    const datesFormatted = listToUse
+      .map((d, idx) => {
+        const cnt = options?.overrideLessonsPerDay || d.lessonsCount || 1;
+        totalLessons += cnt;
+        return `${idx + 1}. ${d.date} (${d.weekday}) — ${cnt} ${cnt > 1 ? 'aulas' : 'aula'}`;
+      })
+      .join('\n');
+
+    return `=== DIÁRIO ${sIdx + 1}: ${scan.recommendedSheetName} ===
+- Nome EXATO da aba no Excel: "${scan.recommendedSheetName}"
+- Disciplina: ${scan.diary.disciplina || 'Informar disciplina'}
+- Série / Ciclo: ${scan.diary.serie || 'Informar série/ciclo'}
+- Turma: ${scan.diary.turma || 'Única'} | Turno: ${scan.diary.turno || 'Noite'} | Ano: ${scan.year}
+${scan.weekdayLessonsSummary ? `- Carga semanal real detectada no iEscolar: ${scan.weekdayLessonsSummary}` : ''}
+- Total: ${listToUse.length} dia(s) letivo(s) · ${totalLessons} linha(s)/aula(s) nesta aba
+
+Datas Reais e Quantidade Exata de Aulas por Dia (USE EXATAMENTE ESTAS DATAS E QUANTIDADES):
+${datesFormatted}`;
+  }).join('\n\n');
+
+  const outputInstruction = targetAi === 'gemini'
+    ? `Entrega (para importar na extensão Professor Sync):
+1. Gere uma tabela separada para cada diário acima (com o nome exato da aba) para exportar ao Google Planilhas como .xlsx OU copiar e colar na extensão.
+2. NÃO pule nenhuma data da lista e NÃO invente datas fora da lista.`
+    : `Entrega (para importar na extensão Professor Sync):
+1. Execute Python (openpyxl/pandas) para gerar UM ÚNICO arquivo Excel "${isMulti ? `Planejamento_iEscolar_${scans.length}_Diarios.xlsx` : `Planejamento_iEscolar_${(scans[0]?.recommendedSheetName || 'Diario').replace(/\s+/g, '_')}.xlsx`}" pronto para download.
+2. Crie ${isMulti ? `uma aba separada para CADA diário acima` : `a aba`}, usando EXATAMENTE o nome informado em "Nome EXATO da aba no Excel" (a extensão vincula automaticamente cada aba ao diário aberto no iEscolar).
+3. NÃO pule nenhuma data da lista e NÃO invente datas fora da lista.`;
+
+  return `Aja como um especialista pedagógico da Rede Municipal de Ensino de Marizópolis (PB).
+Preciso do planejamento de aulas completo para o sistema **iEscolar Online**, usando **EXCLUSIVAMENTE** as datas reais e a quantidade exata de aulas por dia extraídas do meu calendário oficial no portal.
+
+${diarySections}
+
+Regra Obrigatória de Quantidade de Aulas por Dia (Aulas Geminadas):
+- Para cada data que indica **"1 aula"**: gere **1 linha** com aquela Data.
+- Para cada data que indica **"2 aulas"** ou **"3 aulas"** (ex: 2 aulas na quarta, 3 aulas na quinta): gere **2 linhas** ou **3 linhas separadas** repetindo a **mesma Data (DD/MM/AAAA)**, numerando a coluna "Aula" sequencialmente (1, 2, 3, 4...), com conteúdos complementares para cada tempo daquele dia. A extensão agrupa automaticamente as linhas da mesma data na hora de salvar no iEscolar.
+
+Estrutura Obrigatória de Cada Aba (7 colunas nesta ordem exata):
+1. "Aula": numeração sequencial (1, 2, 3...)
+2. "Data": exatamente no formato DD/MM/AAAA conforme a lista acima
+3. "Conteúdo (Objeto de Conhecimento)": progressão pedagógica clara, realista e coerente com a disciplina e o ciclo, sem repetir textos idênticos
+4. "Metodologia": utilize preferencialmente combinações das opções oficiais do iEscolar para marcação automática:
+   - Aula expositiva e/ou dialogada
+   - Atividades de fixação de aprendizagem
+   - Atividades de verificação de aprendizagem
+   - Oficinas sobre o conteúdo abordado na aula
+   - Debates, considerando a participação do aluno
+   - NOA - Novas Oportunidades de Aprendizagem (revisão)
+   - Elaboração de material concreto sobre a temática abordada
+   - Gincana e/ou Jogo lúdico e interativo
+   - Práticas laboratoriais (Robótica, Matemática ou Ciências)
+   - Pesquisa em laboratório ou dispositivos móveis
+   - Utilização de plataforma digital
+   - Utilização de recursos áudios visuais
+   - Seminários sobre temáticas em estudo
+   - Leitura de textos de gênero e temas diversos
+5. "Recursos Didáticos": materiais usados em sala (ex: Quadro branco, marcador, atividade impressa, projetor, calculadora, etc.)
+6. "Habilidades BNCC": código(s) BNCC correspondentes quando aplicável (ou vazio se não se aplicar)
+7. "Observações": marcos como início de bimestre, revisão ou avaliação
+
+${outputInstruction}`;
+}
+
+/**
+ * Monta um prompt otimizado para ChatGPT e Gemini gerar a planilha (.xlsx ou tabela CSV)
+ * usando EXCLUSIVAMENTE as datas reais extraídas do calendário do iEscolar Online.
+ */
+export function buildIescolarAiPrompt(
+  scan: IescolarCalendarScanResult,
+  options?: {
+    lessonsPerDay?: number;
+    targetAi?: 'chatgpt' | 'gemini';
+    onlyPending?: boolean;
+  }
+): string {
+  const perDay = Math.max(1, Math.min(4, options?.lessonsPerDay || 1));
+  const targetAi = options?.targetAi || 'chatgpt';
+  const listToUse = options?.onlyPending && scan.pendingDates.length > 0
+    ? scan.pendingDates
+    : scan.dates;
+
+  const datesFormatted = listToUse
+    .map((d, idx) => `${idx + 1}. ${d.date} (${d.weekday})`)
+    .join('\n');
+
+  const geminadaRule = perDay > 1
+    ? `- Cada data da lista possui **${perDay} aulas geminadas**: gere **${perDay} linhas separadas** com a **mesma Data (DD/MM/AAAA)**, numerando a coluna "Aula" sequencialmente (1, 2, 3, 4...), com conteúdos complementares para cada tempo (Parte 1 e Parte 2).`
+    : `- Cada data da lista possui **1 aula**: gere **1 linha por data**, numerando a coluna "Aula" sequencialmente (1, 2, 3...).`;
+
+  const outputInstruction = targetAi === 'gemini'
+    ? `Entrega (para importar na extensão Professor Sync):
+1. Gere a tabela completa em formato estruturado (ou código CSV separado por ponto e vírgula ";") para que eu possa exportar para o Google Planilhas como .xlsx (com a aba nomeada exatamente "${scan.recommendedSheetName}") OU copiar e colar diretamente na extensão.
+2. NÃO pule nenhuma data da lista e NÃO invente datas fora da lista.`
+    : `Entrega (para importar na extensão Professor Sync):
+1. Execute Python (openpyxl/pandas) para gerar o arquivo Excel "Planejamento_iEscolar_${scan.recommendedSheetName.replace(/\s+/g, '_')}.xlsx" pronto para download.
+2. Nomeie a aba EXATAMENTE como: "${scan.recommendedSheetName}" (para vínculo automático com o diário no iEscolar).
+3. NÃO pule nenhuma data da lista e NÃO invente datas fora da lista.`;
+
+  return `Aja como um especialista pedagógico da Rede Municipal de Ensino de Marizópolis (PB).
+Preciso do planejamento de aulas completo para o sistema **iEscolar Online**, usando **EXCLUSIVAMENTE** as datas reais extraídas do meu calendário oficial no portal.
+
+Dados do Diário:
+- Disciplina: ${scan.diary.disciplina || 'Informar disciplina'}
+- Série / Ciclo: ${scan.diary.serie || 'Informar série/ciclo'}
+- Turma: ${scan.diary.turma || 'Única'}
+- Turno: ${scan.diary.turno || 'Noite'}
+- Ano Letivo: ${scan.year}
+- Nome exato da aba no Excel: ${scan.recommendedSheetName}
+- Total de datas reais do calendário: ${listToUse.length} dia(s) (${listToUse.length * perDay} aula(s) no total)
+
+Datas Reais do Calendário Oficial do iEscolar (USE EXATAMENTE ESTAS DATAS):
+${datesFormatted}
+
+Regras de Estrutura Obrigatória (7 colunas nesta ordem exata):
+1. "Aula": numeração sequencial (1, 2, 3...)
+2. "Data": exatamente no formato DD/MM/AAAA conforme a lista acima
+3. "Conteúdo (Objeto de Conhecimento)": progressão pedagógica clara, realista e coerente com a disciplina e o ciclo, sem repetir textos idênticos
+4. "Metodologia": utilize preferencialmente combinações das opções oficiais do iEscolar para marcação automática:
+   - Aula expositiva e/ou dialogada
+   - Atividades de fixação de aprendizagem
+   - Atividades de verificação de aprendizagem
+   - Oficinas sobre o conteúdo abordado na aula
+   - Debates, considerando a participação do aluno
+   - NOA - Novas Oportunidades de Aprendizagem (revisão)
+   - Elaboração de material concreto sobre a temática abordada
+   - Gincana e/ou Jogo lúdico e interativo
+   - Práticas laboratoriais (Robótica, Matemática ou Ciências)
+   - Pesquisa em laboratório ou dispositivos móveis
+   - Utilização de plataforma digital
+   - Utilização de recursos áudios visuais
+   - Seminários sobre temáticas em estudo
+   - Leitura de textos de gênero e temas diversos
+5. "Recursos Didáticos": materiais usados em sala (ex: Quadro branco, marcador, atividade impressa, projetor, calculadora, etc.)
+6. "Habilidades BNCC": código(s) BNCC correspondentes quando aplicável (ou vazio se não se aplicar)
+7. "Observações": marcos como início de bimestre, revisão ou avaliação
+
+Regra de Quantidade de Aulas por Dia:
+${geminadaRule}
+
+${outputInstruction}`;
 }
 

@@ -26,21 +26,28 @@ import {
   detectIescolarDiaryInfo,
   showIescolarToast,
   scrapeIescolarDiariesFromDOM,
+  scanIescolarCalendarDates,
+  resumeIescolarBatchIfActive,
 } from '../utils/iescolar-driver';
 import type { ParsedWorkbookSheet } from '../utils/excel-parser';
 
 export default defineContentScript({
   matches: [
     '*://professor.see.pb.gov.br/*',
-    'https://marizopolis.iescolaronline.com.br/*',
+    '*://*.iescolaronline.com.br/*',
+    '*://iescolaronline.com.br/*',
   ],
   main() {
-    const isIescolar = window.location.hostname.includes('iescolaronline.com.br');
+    const isIescolar = window.location.hostname.toLowerCase().includes('iescolaronline.com.br');
 
     if (isIescolar) {
       console.log('[Professor Sync] Injetado no iEscolar Online (Marizópolis) com sucesso.');
       injectIescolarFloatingWidget();
       setupIescolarMessageListeners();
+      // Retoma fila de salvamento em lote caso o iEscolar tenha recarregado a página após gravar uma aula
+      setTimeout(() => {
+        resumeIescolarBatchIfActive();
+      }, 900);
       return;
     }
 
@@ -74,6 +81,18 @@ function setupIescolarMessageListeners() {
       if (message.action === 'SYNC_IESCOLAR_DIARIES' || message.action === 'SYNC_TURMAS') {
         const result = scrapeIescolarDiariesFromDOM();
         sendResponse(result);
+        return true;
+      }
+
+      if (message.action === 'SCAN_IESCOLAR_CALENDAR') {
+        scanIescolarCalendarDates()
+          .then(res => sendResponse(res))
+          .catch(err =>
+            sendResponse({
+              success: false,
+              error: err?.message || 'Erro ao ler o calendário do iEscolar.',
+            })
+          );
         return true;
       }
 
