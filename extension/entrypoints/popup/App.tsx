@@ -256,11 +256,12 @@ export default function App() {
         const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
         if (tab?.id) {
           const tabUrl = (tab.url || tab.pendingUrl || '').toLowerCase();
-          if (tabUrl.includes('iescolaronline.com.br')) {
+          if (tabUrl.includes('iescolaronline.com.br') || tabUrl.includes('professor.see.pb.gov.br')) {
             await chrome.tabs.sendMessage(tab.id, { action, payload });
             return;
           }
-          if (tabUrl.includes('professor.see.pb.gov.br')) {
+          const probe = await chrome.tabs.sendMessage(tab.id, { action: 'CHECK_SYSTEM' }).catch(() => null);
+          if (probe?.system === 'iescolar') {
             await chrome.tabs.sendMessage(tab.id, { action, payload });
             return;
           }
@@ -296,13 +297,13 @@ export default function App() {
             }
             if (resp.lessons && Array.isArray(resp.lessons) && resp.lessons.length > 0) {
               // Limpar rigorosamente duplicatas e normalizar estritamente para YYYY-MM-DD
-              const cleanLessons = Array.from(new Set(
+              const cleanLessons: string[] = Array.from(new Set<string>(
                 resp.lessons
                   .filter((d: string) => d && d.length >= 8)
                   .map((d: string) => {
                     if (d.includes('/')) {
                       const parts = d.split('/');
-                      return `${parts[2]}-${parts[1]}-${parts[0]}`;
+                      return `${parts[2] ?? ''}-${parts[1] ?? ''}-${parts[0] ?? ''}`;
                     }
                     return d.slice(0, 10);
                   })
@@ -310,7 +311,8 @@ export default function App() {
 
               setCallLessons(cleanLessons);
               if (cleanLessons.length > 0) {
-                setSelectedLessonDate(prev => cleanLessons.includes(prev) ? prev : cleanLessons[0]);
+                const firstClean = cleanLessons[0] ?? '';
+                setSelectedLessonDate(prev => cleanLessons.includes(prev) ? prev : firstClean);
               }
             }
             if (resp.students && Array.isArray(resp.students) && resp.students.length > 0) {
@@ -504,8 +506,10 @@ Execute o código em Python, gere o arquivo "Planejamento_Anual_Completo.xlsx" c
               (resp.weekdayLessonsSummary ? `Aulas por dia detectadas: ${resp.weekdayLessonsSummary}\n` : '') +
               `• Pendentes até hoje: ${resp.pendingDates?.length || 0}\n` +
               `• Já registradas: ${resp.registeredDates?.length || 0}\n` +
-              `• Futuras: ${resp.futureDates?.length || 0}\n\n` +
-              `Total acumulado: ${nextList.length} diário(s).\n` +
+              `• Futuras: ${resp.futureDates?.length || 0}\n` +
+              `• Habilidades BNCC no portal: ${resp.bnccOptions?.length ? `${resp.bnccOptions.length} opção(ões)` : 'Nenhuma cadastrada neste diário'}\n` +
+              (resp.methodologyOptions?.length ? `• Metodologias no portal: ${resp.methodologyOptions.length} opção(ões)\n` : '') +
+              `\nTotal acumulado: ${nextList.length} diário(s).\n` +
               `Você pode abrir outro diário e capturar mais um, ou gerar agora a planilha unificada!`
             );
           } else {
@@ -681,6 +685,7 @@ Execute o código em Python, gere o arquivo "Planejamento_Anual_Completo.xlsx" c
 
       for (let i = 0; i < batchSelectedDates.length; i++) {
         const dateIso = batchSelectedDates[i];
+        if (!dateIso) continue;
         setBatchProgress({ current: i + 1, total: batchSelectedDates.length, isRunning: true });
 
         const existingRec = callHistory.find(h => h.data?.startsWith(dateIso));
@@ -1577,6 +1582,10 @@ Execute o código em Python, gere o arquivo "Planejamento_Anual_Completo.xlsx" c
                               <strong style={{ color: '#34d399' }}>{scan.dates.length} datas</strong>
                               {scan.weekdayLessonsSummary ? ` · ${scan.weekdayLessonsSummary}` : ''}
                               {` · ${scan.pendingDates.length} pend.`}
+                              {scan.bnccOptions?.length
+                                ? ` · BNCC: ${scan.bnccOptions.length}`
+                                : ' · Sem BNCC no portal'}
+                              {scan.methodologyOptions?.length ? ` · Met: ${scan.methodologyOptions.length}` : ''}
                             </div>
                           </div>
                           <button
@@ -1744,11 +1753,12 @@ Execute o código em Python, gere o arquivo "Planejamento_Anual_Completo.xlsx" c
                         const buffer = ev.target?.result as ArrayBuffer;
                         if (buffer) {
                           const sheets = parseXLSXBuffer(buffer);
-                          if (sheets.length > 0) {
+                          const firstSheet = sheets[0];
+                          if (firstSheet) {
                             const allLessons = sheets.flatMap(s => s.lessons);
                             setWorkbookSheets(sheets);
-                            setSelectedSheetName(sheets[0].sheetName);
-                            setParsedLessons(sheets[0].lessons);
+                            setSelectedSheetName(firstSheet.sheetName);
+                            setParsedLessons(firstSheet.lessons);
                             if (typeof chrome !== 'undefined' && chrome.storage?.local) {
                               chrome.storage.local.set({ savedPlan: allLessons, savedSheets: sheets });
                             }

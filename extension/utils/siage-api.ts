@@ -32,7 +32,8 @@ export interface SaveAttendancePayload {
   id?: string;
   formacaoTurmaId: string;
   componenteCurricularId: string;
-  matrizItinerarioComponenteId?: string;
+  matrizCurricularBnccComponenteId?: string | null;
+  matrizItinerarioComponenteId?: string | null;
   dataAula: string; // "YYYY-MM-DD"
   periodo: string; // "PERIODO_4"
   tempos: string[]; // ["TEMPO_6", "TEMPO_7"]
@@ -142,13 +143,16 @@ export async function fetchTeacherClassesFromSiage(): Promise<SiageFetchedClass[
   // 2. Tentar busca via API iterando por TODAS as páginas (1 a 5) com suporte a pageSize=50
   try {
     const session = getSiageSessionFromStorage();
-    const tokenHeader = session?.token ? { Authorization: `Bearer ${session.token}` } : {};
+    const requestHeaders: Record<string, string> = { Accept: 'application/json' };
+    if (session?.token) {
+      requestHeaders.Authorization = `Bearer ${session.token}`;
+    }
 
     let enrollmentId = session?.matriculaId || '';
     if (!enrollmentId) {
       const enrollRes = await fetch(`${SIAGE_API_BASE}/profissional/minhas-matriculas`, {
         credentials: 'include',
-        headers: { Accept: 'application/json', ...tokenHeader },
+        headers: requestHeaders,
       }).catch(() => null);
 
       if (enrollRes && enrollRes.ok) {
@@ -170,7 +174,7 @@ export async function fetchTeacherClassesFromSiage(): Promise<SiageFetchedClass[
 
       const response = await fetch(turmasUrl, {
         credentials: 'include',
-        headers: { Accept: 'application/json', ...tokenHeader },
+        headers: requestHeaders,
       }).catch(() => null);
 
       if (response && response.ok) {
@@ -269,13 +273,13 @@ export function scrapeSiageTableFromDOM(): SiageFetchedClass[] {
     const cells = row.querySelectorAll('td');
 
     if (cells.length >= 4) {
-      const schoolName = cleanCellText(cells[0]);
-      const grade = cleanCellText(cells[1]);
-      const turmaName = cleanCellText(cells[2]);
-      const shift = cleanCellText(cells[3]);
-      const subjectName = cells.length >= 5 ? cleanCellText(cells[4]) : 'Componente Curricular';
-      const studentCountStr = cells.length >= 7 ? cleanCellText(cells[6]) : '';
-      const semester = cells.length >= 8 ? cleanCellText(cells[7]) : '';
+      const schoolName = cleanCellText(cells[0] ?? null);
+      const grade = cleanCellText(cells[1] ?? null);
+      const turmaName = cleanCellText(cells[2] ?? null);
+      const shift = cleanCellText(cells[3] ?? null);
+      const subjectName = cells.length >= 5 ? cleanCellText(cells[4] ?? null) : 'Componente Curricular';
+      const studentCountStr = cells.length >= 7 ? cleanCellText(cells[6] ?? null) : '';
+      const semester = cells.length >= 8 ? cleanCellText(cells[7] ?? null) : '';
 
       const countParsed = parseInt(studentCountStr.replace(/\D/g, ''), 10);
       const studentCount = !isNaN(countParsed) && countParsed > 0 ? countParsed : 25;
@@ -371,14 +375,17 @@ export async function fetchClassStudentsFromSiage(
 ): Promise<SiageFetchedStudent[]> {
   try {
     const session = getSiageSessionFromStorage();
-    const tokenHeader = session?.token ? { Authorization: `Bearer ${session.token}` } : {};
+    const requestHeaders: Record<string, string> = { Accept: 'application/json' };
+    if (session?.token) {
+      requestHeaders.Authorization = `Bearer ${session.token}`;
+    }
     const compQuery = componenteCurricularId
       ? `?componenteCurricularId=${componenteCurricularId}&profissionalMatriculaId=${session?.matriculaId || ''}&page=1&size=50`
       : '';
 
     const response = await fetch(`${SIAGE_API_BASE}/formacao-turma-aluno/professor/turmas/${turmaId}/alunos${compQuery}`, {
       credentials: 'include',
-      headers: { Accept: 'application/json', ...tokenHeader },
+      headers: requestHeaders,
     }).catch(() => null);
 
     if (!response || !response.ok) return [];
@@ -531,7 +538,7 @@ interface MetodologiaItem {
   nome: string;
 }
 
-const SIAGE_METODOLOGIAS: Record<string, MetodologiaItem> = {
+const SIAGE_METODOLOGIAS = {
   dialogada: { id: '4bd4155c-4ca4-462b-a19b-0c9f2bc87023', nome: 'Aula dialogada' },
   pratica: { id: '203c72ab-7ff4-4c74-bdab-a293e3146e57', nome: 'Aula prática' },
   lab_info: { id: '73fc4589-c3a0-49d8-955d-ba1dcf0328e6', nome: 'Aula em laboratório educacional de informática' },
@@ -539,7 +546,7 @@ const SIAGE_METODOLOGIAS: Record<string, MetodologiaItem> = {
   avaliacao: { id: 'e8d42aeb-7992-4da1-b883-4c24bd9aa15e', nome: 'Avaliação ' },
   trabalhos: { id: '675682dc-3a8e-44f0-b693-2c5ed395db17', nome: 'Apresentação de trabalhos pelos estudantes ' },
   outros: { id: '3314d353-bcce-4408-a7b8-18bfdafca33e', nome: 'Outros' },
-};
+} satisfies Record<string, MetodologiaItem>;
 
 /**
  * Mapeia inteligentemente o tema e descrição da metodologia aos checkboxes oficiais do SIAGE
@@ -680,7 +687,7 @@ export function normalizeTempoEnum(raw: any): string | null {
 
   // Se tiver um número ordinal ou dígito (ex: "3º Tempo", "3º", "3", "tempo 3")
   const numMatch = str.match(/(\d{1,2})/);
-  if (numMatch) {
+  if (numMatch && numMatch[1]) {
     const num = parseInt(numMatch[1], 10);
     if (num >= 1 && num <= 12) {
       return `TEMPO_${num}`;
@@ -887,6 +894,27 @@ export async function saveAttendanceViaApi(
   }
 }
 
+function parseDateYMDParts(dateStr: string): { y: number; m: number; d: number } | null {
+  if (!dateStr) return null;
+  if (dateStr.includes('-')) {
+    const parts = dateStr.slice(0, 10).split('-');
+    return {
+      y: parseInt(parts[0] ?? '0', 10),
+      m: parseInt(parts[1] ?? '1', 10) - 1,
+      d: parseInt(parts[2] ?? '1', 10),
+    };
+  }
+  if (dateStr.includes('/')) {
+    const parts = dateStr.split('/');
+    return {
+      d: parseInt(parts[0] ?? '1', 10),
+      m: parseInt(parts[1] ?? '1', 10) - 1,
+      y: parseInt(parts[2] ?? '0', 10),
+    };
+  }
+  return null;
+}
+
 /**
  * Retorna o dia da semana abreviado ou completo para uma data (YYYY-MM-DD ou DD/MM/YYYY)
  */
@@ -895,20 +923,9 @@ export function formatLessonDateWithWeekday(
   style: 'short' | 'long' = 'short'
 ): string {
   if (!dateStr) return '';
-  let y = 0, m = 0, d = 0;
-  if (dateStr.includes('-')) {
-    const parts = dateStr.slice(0, 10).split('-');
-    y = parseInt(parts[0], 10);
-    m = parseInt(parts[1], 10) - 1;
-    d = parseInt(parts[2], 10);
-  } else if (dateStr.includes('/')) {
-    const parts = dateStr.split('/');
-    d = parseInt(parts[0], 10);
-    m = parseInt(parts[1], 10) - 1;
-    y = parseInt(parts[2], 10);
-  } else {
-    return dateStr;
-  }
+  const parsed = parseDateYMDParts(dateStr);
+  if (!parsed) return dateStr;
+  const { y, m, d } = parsed;
 
   // Cria data local ao meio-dia evitando offset de fuso horário UTC
   const dateObj = new Date(y, m, d, 12, 0, 0);
@@ -932,21 +949,9 @@ export function formatLessonDateWithWeekday(
 }
 
 export function getWeekdayIndex(dateStr: string): number {
-  if (!dateStr) return -1;
-  let y = 0, m = 0, d = 0;
-  if (dateStr.includes('-')) {
-    const parts = dateStr.slice(0, 10).split('-');
-    y = parseInt(parts[0], 10);
-    m = parseInt(parts[1], 10) - 1;
-    d = parseInt(parts[2], 10);
-  } else if (dateStr.includes('/')) {
-    const parts = dateStr.split('/');
-    d = parseInt(parts[0], 10);
-    m = parseInt(parts[1], 10) - 1;
-    y = parseInt(parts[2], 10);
-  } else {
-    return -1;
-  }
+  const parsed = parseDateYMDParts(dateStr);
+  if (!parsed) return -1;
+  const { y, m, d } = parsed;
   const dateObj = new Date(y, m, d, 12, 0, 0);
   return dateObj.getDay();
 }

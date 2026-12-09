@@ -15,6 +15,10 @@ import {
   findEditorBlockByLabel,
   setEditorValueByElements,
   matchIescolarMethodologyLabels,
+  selectIescolarMethodologyOptions,
+  matchIescolarBnccOptions,
+  findSelectCheckboxMenuByLabel,
+  applySelectCheckboxMenuSelections,
   parseCalendarMonthYear,
   getRecommendedIescolarSheetName,
   buildIescolarAiPrompt,
@@ -777,5 +781,320 @@ assert(multiPrompt.includes('02/12/2026 (Quarta-feira) — 2 aulas'), 'Deve info
 assert(multiPrompt.includes('03/12/2026 (Quinta-feira) — 3 aulas'), 'Deve informar 3 aulas na quinta');
 assert(multiPrompt.includes('Planejamento_iEscolar_2_Diarios.xlsx'), 'Deve pedir um único Excel com 2 abas');
 console.log('✅ [TEST 28] Prompt multi-diários com tempos reais (Qua: 2 aulas · Qui: 3 aulas) validado!');
+
+// 29. Seleção automática de HABILIDADES BNCC (código explícito, cruzamento semântico quando planilha vem vazia e fallback)
+const realBnccOptions = [
+  'Selecione',
+  '(EF06CO01) Classificar informações, agrupando-as em coleções (conjuntos) e associando cada coleção a um tipo de dado.',
+  '(EF06CO07) Compreender o papel e o impacto das tecnologias digitais no cotidiano e na sociedade.',
+  '(EF06CO09) Apresentar conduta e linguagem apropriadas ao se comunicar em ambiente digital.',
+];
+
+// 29.1 Planilha com BNCC vazia -> cruza com Conteúdo ("uso de tecnologias no cotidiano")
+const bnccSemantic = matchIescolarBnccOptions(
+  undefined,
+  'Acolhida, apresentação da disciplina de Pensamento Computacional e diagnóstico inicial sobre o uso de tecnologias no cotidiano',
+  'Aula expositiva dialogada',
+  realBnccOptions
+);
+assert.strictEqual(bnccSemantic.selected.length >= 1, true, 'Deve selecionar ao menos 1 habilidade BNCC mesmo com coluna BNCC vazia');
+assert(
+  bnccSemantic.selected[0].includes('EF06CO07'),
+  `Deve selecionar EF06CO07 por afinidade semântica com tecnologias/cotidiano, obteve: ${bnccSemantic.selected[0]}`
+);
+
+// 29.2 Planilha com código explícito
+const bnccExplicit = matchIescolarBnccOptions('EF06CO09', 'Cidadania digital', undefined, realBnccOptions);
+assert.strictEqual(bnccExplicit.selected.length, 1);
+assert(bnccExplicit.selected[0].includes('EF06CO09'));
+
+// 29.3 Tópico genérico sem palavras-chave coincidentes -> fallback nunca deixa vazio
+const bnccFallback = matchIescolarBnccOptions(undefined, 'Atividade livre em sala', undefined, realBnccOptions);
+assert.strictEqual(bnccFallback.selected.length, 1, 'Fallback deve garantir que HABILIDADES BNCC não fique vazio');
+assert.notStrictEqual(bnccFallback.selected[0], 'Selecione', 'Nunca deve selecionar placeholder');
+console.log(`✅ [TEST 29] Matching inteligente de HABILIDADES BNCC validado (${bnccSemantic.selected[0].slice(0, 45)}...)!`);
+
+// 30. Seleção garantida em METODOLOGIAS (nunca deixa vazio mesmo com texto genérico/vazio)
+const metGuaranteed1 = selectIescolarMethodologyOptions(
+  undefined,
+  'Acolhida e diagnóstico inicial sobre tecnologias no cotidiano',
+  'Quadro branco, marcador, ficha diagnóstica impressa',
+  realIescolarMetLabels
+);
+assert(metGuaranteed1.selected.length >= 1, 'Deve inferir metodologia a partir do tema/recursos quando metodologia vier vazia');
+
+const metGuaranteed2 = selectIescolarMethodologyOptions(
+  'Texto totalmente genérico sem palavras-chave',
+  'Introdução geral',
+  undefined,
+  realIescolarMetLabels
+);
+assert(metGuaranteed2.selected.includes('Aula expositiva e/ou dialogada'), 'Deve usar fallback oficial "Aula expositiva e/ou dialogada"');
+console.log(`✅ [TEST 30] Seleção garantida em METODOLOGIAS validada (${metGuaranteed1.selected.join(' + ')})!`);
+
+// 31. Automação de p:selectCheckboxMenu com painel renderizado fora do formulário (document.body) e header "Selecionar todos"
+function createMenuDomMock() {
+  const createEl = (tag, attrs = {}, children = []) => {
+    const el = {
+      tagName: tag.toUpperCase(),
+      id: attrs.id || '',
+      className: attrs.className || '',
+      textContent: attrs.textContent || '',
+      checked: Boolean(attrs.checked),
+      disabled: Boolean(attrs.disabled),
+      style: attrs.style || {},
+      children: [],
+      parentElement: null,
+      _attrs: { ...attrs },
+      getAttribute(name) {
+        if (name === 'style') return typeof this.style === 'string' ? this.style : (this._attrs.styleStr || '');
+        return this._attrs[name] || null;
+      },
+      classList: {
+        contains: c => el.className.split(/\s+/).includes(c),
+        add: c => {
+          const set = new Set(el.className.split(/\s+/).filter(Boolean));
+          set.add(c);
+          el.className = Array.from(set).join(' ');
+        },
+        remove: c => {
+          el.className = el.className.split(/\s+/).filter(x => x && x !== c).join(' ');
+        },
+      },
+      closest(sel) {
+        const cls = sel.startsWith('.') ? sel.slice(1) : null;
+        let curr = this;
+        while (curr) {
+          if (cls && curr.classList.contains(cls)) return curr;
+          if (!cls && curr.tagName.toLowerCase() === sel.toLowerCase()) return curr;
+          curr = curr.parentElement;
+        }
+        return null;
+      },
+      querySelectorAll(selector) {
+        const out = [];
+        const parts = selector.split(',').map(s => s.trim());
+        const matchPart = (node, p) => {
+          const tokens = p.split(/\s+|>+/).filter(Boolean);
+          const last = tokens[tokens.length - 1];
+          if (!last) return false;
+          if (last.startsWith('.')) {
+            const cls = last.slice(1);
+            if (!node.classList.contains(cls)) return false;
+          } else if (last.includes('.')) {
+            const [t, cls] = last.split('.');
+            if (node.tagName.toLowerCase() !== t.toLowerCase() || !node.classList.contains(cls)) return false;
+          } else if (last.includes('[')) {
+            const tag = last.split('[')[0];
+            if (tag && node.tagName.toLowerCase() !== tag.toLowerCase()) return false;
+            if (last.includes('type="checkbox"') && node._attrs.type !== 'checkbox') return false;
+          } else if (node.tagName.toLowerCase() !== last.toLowerCase()) {
+            return false;
+          }
+          if (tokens.length > 1) {
+            const ancestorSel = tokens[0];
+            let pNode = node.parentElement;
+            let matchedAnc = false;
+            while (pNode) {
+              if (ancestorSel.startsWith('.') && pNode.classList.contains(ancestorSel.slice(1))) {
+                matchedAnc = true;
+                break;
+              }
+              if (!ancestorSel.startsWith('.') && pNode.tagName.toLowerCase() === ancestorSel.split('.')[0].toLowerCase()) {
+                matchedAnc = true;
+                break;
+              }
+              pNode = pNode.parentElement;
+            }
+            if (!matchedAnc) return false;
+          }
+          return true;
+        };
+        const walk = curr => {
+          for (const ch of curr.children) {
+            for (const p of parts) {
+              if (matchPart(ch, p)) {
+                out.push(ch);
+                break;
+              }
+            }
+            walk(ch);
+          }
+        };
+        walk(this);
+        return out;
+      },
+      querySelector(selector) {
+        return this.querySelectorAll(selector)[0] || null;
+      },
+      click() {
+        if (this._onClick) this._onClick();
+      },
+    };
+    for (const c of children) {
+      c.parentElement = el;
+      el.children.push(c);
+    }
+    return el;
+  };
+
+  const makeMenuAndPanel = (menuId, labelTitle, optionsList, preCheckedIdx = -1) => {
+    const trigger = createEl('div', { className: 'ui-selectcheckboxmenu-trigger' });
+    const menu = createEl('div', { id: menuId, className: 'ui-selectcheckboxmenu ui-widget' }, [trigger]);
+    const fieldBlock = createEl('div', {}, [
+      createEl('label', { textContent: labelTitle }),
+      menu,
+    ]);
+
+    const headerChkBox = createEl('div', { className: 'ui-chkbox-box' });
+    const header = createEl('div', { className: 'ui-selectcheckboxmenu-header' }, [
+      createEl('div', { className: 'ui-chkbox' }, [headerChkBox]),
+      createEl('a', { className: 'ui-selectcheckboxmenu-close' }),
+    ]);
+
+    const liNodes = optionsList.map((optText, idx) => {
+      const wasChecked = idx === preCheckedIdx;
+      const box = createEl('div', { className: wasChecked ? 'ui-chkbox-box ui-state-active' : 'ui-chkbox-box' });
+      const inp = createEl('input', { type: 'checkbox', checked: wasChecked });
+      const lbl = createEl('label', { textContent: optText });
+      const li = createEl('li', { className: 'ui-selectcheckboxmenu-item' }, [
+        createEl('div', { className: 'ui-chkbox' }, [box, inp]),
+        lbl,
+      ]);
+      box._onClick = () => {
+        inp.checked = !inp.checked;
+        if (inp.checked) box.classList.add('ui-state-active');
+        else box.classList.remove('ui-state-active');
+      };
+      return { li, inp, box, optText };
+    });
+
+    const ul = createEl('ul', { className: 'ui-selectcheckboxmenu-items' }, liNodes.map(x => x.li));
+    const panel = createEl('div', { id: `${menuId}_panel`, className: 'ui-selectcheckboxmenu-panel', styleStr: 'display: none;' }, [
+      header,
+      createEl('div', { className: 'ui-selectcheckboxmenu-items-wrapper' }, [ul]),
+    ]);
+
+    trigger._onClick = () => {
+      const hidden = panel._attrs.styleStr.includes('none');
+      panel._attrs.styleStr = hidden ? 'display: block;' : 'display: none;';
+    };
+    header.querySelector('.ui-selectcheckboxmenu-close')._onClick = () => {
+      panel._attrs.styleStr = 'display: none;';
+    };
+
+    return { fieldBlock, menu, panel, liNodes, headerChkBox };
+  };
+
+  const bnccMock = makeMenuAndPanel('formRegistroAula:checkExperienceValues', 'HABILIDADES BNCC', realBnccOptions, 1);
+  const metMock = makeMenuAndPanel(
+    'formRegistroAula:metodologiasMenu',
+    'METODOLOGIAS',
+    ['Aula expositiva e/ou dialogada', 'Atividades de fixação de aprendizagem', 'Atividades de verificação de aprendizagem'],
+    -1
+  );
+
+  const form = createEl('form', { id: 'formRegistroAula' }, [bnccMock.fieldBlock, metMock.fieldBlock]);
+  const body = createEl('div', {}, [form, bnccMock.panel, metMock.panel]);
+
+  return { body, form, bnccMock, metMock };
+}
+
+const mockDom = createMenuDomMock();
+const prevDoc = globalThis.document;
+globalThis.document = {
+  body: mockDom.body,
+  getElementById: id => {
+    if (id === mockDom.bnccMock.panel.id) return mockDom.bnccMock.panel;
+    if (id === mockDom.metMock.panel.id) return mockDom.metMock.panel;
+    return null;
+  },
+  querySelector: sel => mockDom.body.querySelector(sel),
+  querySelectorAll: sel => mockDom.body.querySelectorAll(sel),
+};
+
+try {
+  const foundBnccMenu = findSelectCheckboxMenuByLabel(['HABILIDADES BNCC'], mockDom.form);
+  const foundMetMenu = findSelectCheckboxMenuByLabel(['METODOLOGIAS'], mockDom.form);
+  assert.strictEqual(foundBnccMenu.menuId, 'formRegistroAula:checkExperienceValues', 'Deve achar menu de BNCC');
+  assert.strictEqual(foundMetMenu.menuId, 'formRegistroAula:metodologiasMenu', 'Deve achar menu de Metodologias');
+
+  // Testa seleção de BNCC no painel fora do form (desmarcando EF06CO01 antigo e marcando EF06CO07)
+  const resBnccMenu = await applySelectCheckboxMenuSelections(foundBnccMenu.menu, available =>
+    matchIescolarBnccOptions(undefined, 'Tecnologias digitais no cotidiano', undefined, available).selected
+  );
+  assert.strictEqual(resBnccMenu.foundPanel, true);
+  assert.strictEqual(mockDom.bnccMock.liNodes[1].inp.checked, false, 'Item antigo (EF06CO01) deve ser desmarcado');
+  assert.strictEqual(mockDom.bnccMock.liNodes[2].inp.checked, true, 'Item compatível (EF06CO07) deve ser marcado');
+  assert.strictEqual(mockDom.bnccMock.headerChkBox.classList.contains('ui-state-active'), false, 'Header "Selecionar todos" NÃO deve ser clicado');
+  assert(mockDom.bnccMock.panel._attrs.styleStr.includes('none'), 'Painel deve fechar ao concluir');
+
+  // Testa seleção de METODOLOGIAS no painel fora do form
+  const resMetMenu = await applySelectCheckboxMenuSelections(foundMetMenu.menu, available =>
+    selectIescolarMethodologyOptions('Aula expositiva dialogada e ficha diagnóstica', 'Acolhida', undefined, available).selected
+  );
+  assert.strictEqual(resMetMenu.foundPanel, true);
+  assert.strictEqual(mockDom.metMock.liNodes[0].inp.checked, true, 'Aula expositiva e/ou dialogada deve ser marcada');
+  assert.strictEqual(mockDom.metMock.liNodes[2].inp.checked, true, 'Atividades de verificação de aprendizagem deve ser marcada');
+  assert(mockDom.metMock.panel._attrs.styleStr.includes('none'), 'Painel de metodologias deve fechar ao concluir');
+
+  console.log('✅ [TEST 31] Automação completa de p:selectCheckboxMenu (painéis no body, anti-"Selecionar todos", toggle & close) validada!');
+
+  // 32. Disciplina sem nenhuma habilidade BNCC no diário (ex: Pensamento Computacional) fecha o painel vazio sem travar
+  const origLiNodes = mockDom.bnccMock.panel.children[1].children[0].children;
+  mockDom.bnccMock.panel.children[1].children[0].children = [];
+  const resEmptyMenu = await applySelectCheckboxMenuSelections(foundBnccMenu.menu, available => available);
+  assert.strictEqual(resEmptyMenu.foundPanel, true);
+  assert.strictEqual(resEmptyMenu.availableCount, 0);
+  assert.strictEqual(resEmptyMenu.selectedLabels.length, 0);
+  assert(mockDom.bnccMock.panel._attrs.styleStr.includes('none'), 'Painel vazio deve ser fechado após verificação');
+  mockDom.bnccMock.panel.children[1].children[0].children = origLiNodes;
+
+  // Simula retentativa automática quando o painel falha na 1ª abertura e abre na 2ª
+  let triggerClicks = 0;
+  const metTrigger = foundMetMenu.menu.querySelector('.ui-selectcheckboxmenu-trigger');
+  const origTriggerClick = metTrigger._onClick;
+  metTrigger._onClick = () => {
+    triggerClicks++;
+    if (triggerClicks === 1) {
+      // 1ª tentativa não abre o painel
+      return;
+    }
+    origTriggerClick();
+  };
+  const resRetryMenu = await applySelectCheckboxMenuSelections(foundMetMenu.menu, available =>
+    selectIescolarMethodologyOptions(undefined, 'Aula expositiva', undefined, available).selected
+  );
+  assert.strictEqual(resRetryMenu.foundPanel, true, 'Deve recuperar na 2ª tentativa');
+  assert(resRetryMenu.selectedLabels.length >= 1, 'Deve marcar metodologia após retentativa');
+  assert(triggerClicks >= 2, 'Deve ter executado retentativa automática');
+  console.log('✅ [TEST 32] Painel vazio (0 BNCC) fechado corretamente + retentativa automática de menu validada!');
+
+  // 33. Prompt Multi-Diários com catálogo real de BNCC em Matemática e aviso de ausência de BNCC em Pensamento Computacional
+  const pcScanNoBncc = {
+    ...mockScan,
+    bnccOptions: undefined,
+    methodologyOptions: ['Aula expositiva e/ou dialogada', 'Práticas laboratoriais- (Robótica, Matemática ou Ciências)'],
+    detectedEditors: ['CONTEÚDO', 'RECURSOS DIDÁTICOS'],
+  };
+  const matScanWithBncc = {
+    ...mockMatScan,
+    bnccOptions: [
+      '(EF06MA01) Comparar, ordenar, ler e escrever números naturais.',
+      '(EF06MA03) Resolver e elaborar problemas que envolvam cálculos com números naturais.',
+    ],
+    methodologyOptions: ['Aula expositiva e/ou dialogada', 'Atividades de fixação de aprendizagem'],
+    detectedEditors: ['CONTEÚDO', 'RECURSOS DIDÁTICOS'],
+  };
+
+  const smartMultiPrompt = buildMultiDiaryIescolarAiPrompt([pcScanNoBncc, matScanWithBncc], { targetAi: 'chatgpt' });
+  assert(smartMultiPrompt.includes('NENHUMA habilidade BNCC cadastrada neste diário no portal'), 'Deve avisar quando o diário não tem BNCC no portal');
+  assert(smartMultiPrompt.includes('EF06MA01') && smartMultiPrompt.includes('EF06MA03'), 'Deve incluir as habilidades BNCC reais do diário que possui catálogo');
+  assert(smartMultiPrompt.includes('Práticas laboratoriais- (Robótica, Matemática ou Ciências)'), 'Deve incluir metodologias reais capturadas do diário');
+  assert(smartMultiPrompt.includes('USE EXCLUSIVAMENTE códigos/habilidades desta lista'), 'Deve proibir inventar códigos BNCC inexistentes');
+  console.log('✅ [TEST 33] Prompt inteligente multi-diários com catálogo real de BNCC e Metodologias validado!');
+} finally {
+  globalThis.document = prevDoc;
+}
 
 console.log('--- TODOS OS TESTES PASSARAM COM SUCESSO! ---');

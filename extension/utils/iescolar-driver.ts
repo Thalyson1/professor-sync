@@ -92,9 +92,9 @@ export function getMarizopolisCurrentDate(): Date {
       day: '2-digit',
     });
     const parts = formatter.format(now).split('-');
-    const year = parseInt(parts[0], 10);
-    const month = parseInt(parts[1], 10) - 1;
-    const day = parseInt(parts[2], 10);
+    const year = parseInt(parts[0] ?? '0', 10);
+    const month = parseInt(parts[1] ?? '1', 10) - 1;
+    const day = parseInt(parts[2] ?? '1', 10);
     return new Date(year, month, day);
   } catch {
     const d = new Date();
@@ -111,7 +111,7 @@ export function parseDateToMidnight(dateStr: string): Date | null {
 
   // DD/MM/AAAA
   const brMatch = str.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})/);
-  if (brMatch) {
+  if (brMatch && brMatch[1] && brMatch[2] && brMatch[3]) {
     const d = parseInt(brMatch[1], 10);
     const m = parseInt(brMatch[2], 10) - 1;
     const y = parseInt(brMatch[3], 10);
@@ -120,7 +120,7 @@ export function parseDateToMidnight(dateStr: string): Date | null {
 
   // YYYY-MM-DD
   const isoMatch = str.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
-  if (isoMatch) {
+  if (isoMatch && isoMatch[1] && isoMatch[2] && isoMatch[3]) {
     const y = parseInt(isoMatch[1], 10);
     const m = parseInt(isoMatch[2], 10) - 1;
     const d = parseInt(isoMatch[3], 10);
@@ -153,12 +153,12 @@ export function extractRomanNumeral(str: string): string | null {
   // Casos como: "CICLO IV", "Linguagem Matemática - IV", " - IV", " - III", "IV", "III"
   // Ordenado por comprimento decrescente para evitar casamentos parciais
   const mRoman = str.match(/\b(VIII|VII|VI|III|II|IV|IX|V|X|I)\b/i);
-  if (mRoman) {
+  if (mRoman && mRoman[1]) {
     return mRoman[1].toUpperCase();
   }
   // Casos como: "Ciclo 4", "Ciclo 3", "Série 4"
   const mArabic = str.match(/\b(?:ciclo|ano|série|serie|etapa)\s*([1-9]|10)\b/i);
-  if (mArabic) {
+  if (mArabic && mArabic[1]) {
     const num = parseInt(mArabic[1], 10);
     const romans = ['', 'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X'];
     return romans[num] || null;
@@ -239,7 +239,7 @@ export function detectIescolarDiaryInfo(sourceText?: string): IescolarDiaryInfo 
 
   if (!serie) {
     const cicloDirect = fullText.match(/\b(CICLO\s*(?:I{1,3}|IV|V|VI|VII|VIII|IX|X|\d+))\b/i);
-    if (cicloDirect) {
+    if (cicloDirect && cicloDirect[1]) {
       serie = cicloDirect[1].toUpperCase();
     }
   }
@@ -370,7 +370,7 @@ export function findMatchingSheetForIescolar(
 
   const candidates = lessonSheets.length > 0 ? lessonSheets : savedSheets;
   if (candidates.length === 1) {
-    return { sheet: candidates[0], isAmbiguous: false, requiresSelection: false, score: 100 };
+    return { sheet: candidates[0] ?? null, isAmbiguous: false, requiresSelection: false, score: 100 };
   }
 
   const diaryRoman = diaryInfo.ciclo
@@ -460,6 +460,10 @@ export function findMatchingSheetForIescolar(
   // Se o diário NÃO tem ciclo/série identificado e as abas têm ciclos distintos:
   const missingDiaryCycleWhenNeeded = !diaryRoman && hasMultipleCyclesInSheets;
 
+  if (!best) {
+    return { sheet: candidates[0] ?? null, isAmbiguous: true, requiresSelection: true, score: 0, reason: 'Nenhuma aba disponível.' };
+  }
+
   // Se há empate de pontuação ou diferença muito estreita entre as melhores
   const isScoreTie = Boolean(second && (best.score - second.score < 50));
 
@@ -479,7 +483,7 @@ export function findMatchingSheetForIescolar(
   }
 
   return {
-    sheet: best.score > 0 ? best.sheet : candidates[0],
+    sheet: best.score > 0 ? best.sheet : (candidates[0] ?? null),
     isAmbiguous,
     requiresSelection,
     score: best.score,
@@ -510,7 +514,7 @@ export function extractRegisteredDatesFromTableRows(
 
     if (dataAulaIdx !== -1 && cells[dataAulaIdx]) {
       const m = cells[dataAulaIdx].trim().match(/\b(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})\b/);
-      if (m) {
+      if (m && m[1] && m[2] && m[3]) {
         dates.add(`${m[1].padStart(2, '0')}/${m[2].padStart(2, '0')}/${m[3]}`);
       }
       continue;
@@ -520,7 +524,7 @@ export function extractRegisteredDatesFromTableRows(
     let matchedPure = false;
     for (const cellText of cells) {
       const pure = cellText.trim().match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})$/);
-      if (pure) {
+      if (pure && pure[1] && pure[2] && pure[3]) {
         dates.add(`${pure[1].padStart(2, '0')}/${pure[2].padStart(2, '0')}/${pure[3]}`);
         matchedPure = true;
       }
@@ -528,8 +532,9 @@ export function extractRegisteredDatesFromTableRows(
 
     if (!matchedPure && cells.length >= 2) {
       // Na tabela oficial do iEscolar, coluna 0 = Data Registro e coluna 1 = Data Aula
-      const m = cells[1].trim().match(/\b(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})\b/);
-      if (m) {
+      const cellSecond = cells[1] ?? '';
+      const m = cellSecond.trim().match(/\b(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})\b/);
+      if (m && m[1] && m[2] && m[3]) {
         dates.add(`${m[1].padStart(2, '0')}/${m[2].padStart(2, '0')}/${m[3]}`);
       }
     }
@@ -718,7 +723,7 @@ export function buildIescolarPreview(
     // Unificação de Conteúdos
     const combinedTopic = lessons.length > 1
       ? lessons.map((l, idx) => `Aula ${l.number || idx + 1}: ${l.topic}`).join('\n')
-      : lessons[0].topic;
+      : (lessons[0]?.topic ?? '');
 
     // Unificação de Metodologias
     const metList = Array.from(new Set(lessons.map(l => l.methodology).filter(Boolean)));
@@ -834,10 +839,14 @@ const KNOWN_DISTINCT_EDITOR_LABELS = [
   'conteudos',
   'objeto de conhecimento',
   'objetos de conhecimento',
+  'outras metodologias',
+  'outra metodologia',
   'metodologia',
   'metodologias',
   'recursos didaticos',
   'recursos',
+  'atividade',
+  'atividades',
   'habilidades bncc',
   'habilidades',
   'bncc',
@@ -1159,7 +1168,7 @@ export async function setConteudoInIescolarEditor(
     let iframeStripped = '';
     try {
       iframeStripped = (freshEls.iframe?.contentDocument?.body?.textContent || '').trim();
-    } catch {}
+    } catch { }
     if (!taStripped || (freshEls.iframe && !iframeStripped)) {
       filled = await setEditorValueByElements(freshEls, combinedTopic);
       await new Promise(r => setTimeout(r, 200));
@@ -1185,24 +1194,25 @@ export async function setConteudoInIescolarEditor(
  */
 export function matchIescolarMethodologyLabels(
   methodologyText: string,
-  availableLabels: string[]
+  availableLabels: string[],
+  fallbackTopicText?: string
 ): string[] {
-  const norm = normalizeText(methodologyText);
+  const norm = normalizeText(`${methodologyText || ''} ${fallbackTopicText || ''}`);
   if (!norm || availableLabels.length === 0) return [];
 
   const matched = new Set<string>();
 
   const rules: Array<{ keywords: string[]; labelPatterns: string[] }> = [
     {
-      keywords: ['expositiva', 'dialogada', 'explicacao', 'exposicao', 'aula oral'],
+      keywords: ['expositiva', 'dialogada', 'explicacao', 'exposicao', 'aula oral', 'acolhida', 'apresentacao da disciplina', 'conversa', 'dialogo'],
       labelPatterns: ['aula expositiva', 'dialogada'],
     },
     {
-      keywords: ['fixacao', 'exercicio', 'exercicios', 'resolucao', 'lista de problemas', 'pratica guiada', 'pratica orientada', 'pratica em duplas', 'situacoes problema', 'estudo de caso'],
+      keywords: ['fixacao', 'exercicio', 'exercicios', 'resolucao', 'lista de problemas', 'pratica guiada', 'pratica orientada', 'pratica em duplas', 'situacoes problema', 'estudo de caso', 'atividade pratica', 'atividade impressa'],
       labelPatterns: ['atividades de fixacao'],
     },
     {
-      keywords: ['verificacao', 'avaliacao', 'avaliativo', 'prova', 'sondagem', 'diagnostica', 'diagnostico', 'autoavaliacao', 'teste'],
+      keywords: ['verificacao', 'avaliacao', 'avaliativo', 'prova', 'sondagem', 'diagnostica', 'diagnostico', 'autoavaliacao', 'teste', 'ficha diagnostica'],
       labelPatterns: ['atividades de verificacao'],
     },
     {
@@ -1230,7 +1240,7 @@ export function matchIescolarMethodologyLabels(
       labelPatterns: ['projeto de pesquisa'],
     },
     {
-      keywords: ['plataforma digital', 'software', 'aplicativo', 'ambiente virtual'],
+      keywords: ['plataforma digital', 'software', 'aplicativo', 'ambiente virtual', 'tecnologias digitais', 'computador', 'ferramenta digital'],
       labelPatterns: ['utilizacao de plataforma digital'],
     },
     {
@@ -1238,7 +1248,7 @@ export function matchIescolarMethodologyLabels(
       labelPatterns: ['recursos audios visuais', 'audiovisual'],
     },
     {
-      keywords: ['leitura de textos', 'leitura critica', 'biblioteca', 'generos textuais'],
+      keywords: ['leitura de textos', 'leitura critica', 'biblioteca', 'generos textuais', 'leitura'],
       labelPatterns: ['leitura de textos'],
     },
     {
@@ -1250,7 +1260,7 @@ export function matchIescolarMethodologyLabels(
       labelPatterns: ['elaboracao de material concreto'],
     },
     {
-      keywords: ['gincana', 'jogo', 'jogos', 'ludico', 'ludica', 'interativo', 'desplugada', 'gamificacao'],
+      keywords: ['gincana', 'jogo', 'jogos', 'ludico', 'ludica', 'interativo', 'desplugada', 'gamificacao', 'dinamica'],
       labelPatterns: ['gincana', 'jogo ludico'],
     },
     {
@@ -1283,25 +1293,178 @@ export function matchIescolarMethodologyLabels(
     },
   ];
 
-  for (const label of availableLabels) {
-    const normLabel = normalizeText(label);
-    // 1. Casamento direto se o texto da planilha citar o próprio rótulo
-    if (normLabel.length >= 6 && norm.includes(normLabel)) {
-      matched.add(label);
-      continue;
-    }
-    // 2. Casamento pelas regras semânticas
-    for (const rule of rules) {
-      const labelMatchesRule = rule.labelPatterns.some(p => normLabel.includes(p));
-      if (!labelMatchesRule) continue;
-      if (rule.keywords.some(kw => norm.includes(kw))) {
+  const matchPass = (textNorm: string) => {
+    for (const label of availableLabels) {
+      const normLabel = normalizeText(label);
+      if (!normLabel || isSelectPlaceholderLabel(normLabel)) continue;
+      // 1. Casamento direto se o texto da planilha citar o próprio rótulo
+      if (normLabel.length >= 6 && textNorm.includes(normLabel)) {
         matched.add(label);
-        break;
+        continue;
+      }
+      // 2. Casamento pelas regras semânticas
+      for (const rule of rules) {
+        const labelMatchesRule = rule.labelPatterns.some(p => normLabel.includes(p));
+        if (!labelMatchesRule) continue;
+        if (rule.keywords.some(kw => textNorm.includes(kw))) {
+          matched.add(label);
+          break;
+        }
+      }
+    }
+  };
+
+  if (methodologyText) {
+    matchPass(normalizeText(methodologyText));
+  }
+  if (matched.size === 0 && fallbackTopicText) {
+    matchPass(normalizeText(fallbackTopicText));
+  }
+
+  return Array.from(matched);
+}
+
+function isSelectPlaceholderLabel(normLabel: string): boolean {
+  if (!normLabel || normLabel.length < 2) return true;
+  return (
+    normLabel === 'selecione' ||
+    normLabel === 'selecione...' ||
+    normLabel === 'todos' ||
+    normLabel === 'todas' ||
+    normLabel === 'nenhum' ||
+    normLabel === 'nenhuma' ||
+    normLabel.startsWith('selecione ')
+  );
+}
+
+/**
+ * Garante seleção de ao menos 1 metodologia válida em "METODOLOGIAS" mesmo quando o texto
+ * da planilha é genérico ou omitido, evitando que o campo fique vazio no iEscolar.
+ */
+export function selectIescolarMethodologyOptions(
+  methodologyText: string | undefined,
+  topicText: string,
+  recursosText: string | undefined,
+  availableLabels: string[]
+): { selected: string[]; usedFallback: boolean } {
+  const validLabels = availableLabels.filter(l => !isSelectPlaceholderLabel(normalizeText(l)));
+  if (validLabels.length === 0) return { selected: [], usedFallback: false };
+
+  const primaryMatched = matchIescolarMethodologyLabels(
+    methodologyText || '',
+    validLabels,
+    `${topicText} ${recursosText || ''}`
+  );
+  if (primaryMatched.length > 0) {
+    return { selected: primaryMatched, usedFallback: false };
+  }
+
+  // Fallback contextualizado para nunca deixar METODOLOGIAS vazio
+  const normCombined = normalizeText(`${methodologyText || ''} ${topicText} ${recursosText || ''}`);
+  if (normCombined.includes('diagnost') || normCombined.includes('avaliac') || normCombined.includes('sondagem')) {
+    const verif = validLabels.find(l => normalizeText(l).includes('verificacao'));
+    if (verif) return { selected: [verif], usedFallback: true };
+  }
+
+  const expositiva = validLabels.find(l => {
+    const nl = normalizeText(l);
+    return nl.includes('expositiva') || nl.includes('dialogada');
+  });
+  if (expositiva) return { selected: [expositiva], usedFallback: true };
+
+  return { selected: [validLabels[0]!], usedFallback: true };
+}
+
+const PT_STOPWORDS = new Set([
+  'para', 'como', 'sobre', 'entre', 'apos', 'antes', 'durante', 'com', 'sem', 'por', 'pela', 'pelo',
+  'pelas', 'pelos', 'dos', 'das', 'uma', 'uns', 'umas', 'aula', 'aulas', 'tema', 'conteudo', 'estudo',
+  'uso', 'meio', 'forma', 'partir', 'atraves', 'inicial', 'iniciais', 'basica', 'basico', 'geral',
+]);
+
+/**
+ * Seleciona as habilidades BNCC mais compatíveis na lista oficial de "HABILIDADES BNCC" do iEscolar.
+ * 1) Tenta códigos/textos explícitos da coluna BNCC da planilha.
+ * 2) Caso a planilha esteja sem BNCC ou sem código literal compatível, cruza o conteúdo/metodologia
+ *    com as descrições disponíveis no menu e garante ao menos 1 habilidade quando houver opções.
+ */
+export function matchIescolarBnccOptions(
+  bnccText: string | undefined,
+  topicText: string,
+  methodologyText: string | undefined,
+  availableLabels: string[]
+): { selected: string[]; usedFallback: boolean } {
+  const validLabels = availableLabels.filter(l => !isSelectPlaceholderLabel(normalizeText(l)));
+  if (validLabels.length === 0) return { selected: [], usedFallback: false };
+
+  // 1. Casamento explícito por código BNCC (ex: EF06MA01, EF06CO01, EM13MAT101)
+  if (bnccText && bnccText.trim()) {
+    const explicitCodes = bnccText
+      .split(/[;,\s/|]+/)
+      .map(c => normalizeText(c))
+      .filter(c => c.length >= 4);
+
+    if (explicitCodes.length > 0) {
+      const codeMatched = validLabels.filter(lbl => {
+        const normLbl = normalizeText(lbl);
+        return explicitCodes.some(code => normLbl.includes(code));
+      });
+      if (codeMatched.length > 0) {
+        return { selected: codeMatched, usedFallback: false };
       }
     }
   }
 
-  return Array.from(matched);
+  // 2. Pontuação semântica pelo texto de BNCC + Conteúdo + Metodologia
+  const extractTokens = (txt: string): string[] =>
+    normalizeText(txt)
+      .split(/\s+/)
+      .filter(w => w.length >= 4 && !PT_STOPWORDS.has(w));
+
+  const queryTokens = Array.from(
+    new Set(extractTokens(`${bnccText || ''} ${topicText || ''} ${methodologyText || ''}`))
+  );
+
+  if (queryTokens.length > 0) {
+    const scored = validLabels
+      .map(label => {
+        const labelTokens = extractTokens(label);
+        let score = 0;
+        const matchedTokens = new Set<string>();
+
+        for (const qt of queryTokens) {
+          const qtStem = qt.length >= 5 ? qt.slice(0, 5) : qt;
+          for (const lt of labelTokens) {
+            if (qt === lt) {
+              score += 3;
+              matchedTokens.add(qt);
+              break;
+            }
+            const ltStem = lt.length >= 5 ? lt.slice(0, 5) : lt;
+            if (qt.length >= 5 && lt.length >= 5 && (qtStem === ltStem || lt.includes(qtStem) || qt.includes(ltStem))) {
+              score += 2;
+              matchedTokens.add(qt);
+              break;
+            }
+          }
+        }
+        return { label, score, distinctHits: matchedTokens.size };
+      })
+      .filter(x => x.score > 0)
+      .sort((a, b) => b.score - a.score || b.distinctHits - a.distinctHits);
+
+    if (scored.length > 0) {
+      const top = scored[0]!;
+      const chosen = [top.label];
+      // Inclui uma segunda habilidade se ela também tiver boa aderência (>= 65% da principal)
+      if (scored[1] && scored[1].score >= Math.max(4, Math.ceil(top.score * 0.65))) {
+        chosen.push(scored[1].label);
+      }
+      return { selected: chosen, usedFallback: true };
+    }
+  }
+
+  // 3. Garantia final para não deixar HABILIDADES BNCC vazio quando o diário possui opções
+  return { selected: [validLabels[0]!], usedFallback: true };
 }
 
 function escapeCssSelector(val: string): string {
@@ -1358,7 +1521,380 @@ function setPrimeFacesCheckbox(input: HTMLInputElement, wantChecked: boolean, sc
   return true;
 }
 
+export interface SelectCheckboxMenuMatch {
+  label: HTMLElement | null;
+  menu: HTMLElement | null;
+  menuId: string | null;
+}
+
+export interface SelectCheckboxMenuItemInfo {
+  li: HTMLElement;
+  checkboxBox: HTMLElement | null;
+  input: HTMLInputElement | null;
+  labelEl: HTMLElement | null;
+  labelText: string;
+  isChecked: boolean;
+  isDisabled: boolean;
+}
+
+/**
+ * Localiza um componente PrimeFaces <p:selectCheckboxMenu> (.ui-selectcheckboxmenu)
+ * a partir do texto do seu label (ex: "HABILIDADES BNCC", "METODOLOGIAS"),
+ * sem invadir outros campos do formulário.
+ */
+export function findSelectCheckboxMenuByLabel(
+  labelNames: string[],
+  rootElement?: HTMLElement | null,
+  fallbackIdHints?: string[]
+): SelectCheckboxMenuMatch {
+  const empty: SelectCheckboxMenuMatch = { label: null, menu: null, menuId: null };
+  const primaryRoot =
+    rootElement ||
+    (typeof document !== 'undefined'
+      ? document.querySelector<HTMLElement>('#formRegistroAula') ||
+      document.querySelector<HTMLElement>('form[id*="RegistroAula"]') ||
+      document.body
+      : null);
+
+  if (!primaryRoot) return empty;
+
+  const targetNormSet = new Set(labelNames.map(n => normalizeText(n)));
+  const otherFieldNorms = KNOWN_DISTINCT_EDITOR_LABELS.filter(lbl => {
+    for (const t of targetNormSet) {
+      if (lbl === t || lbl.includes(t) || t.includes(lbl)) return false;
+    }
+    return true;
+  });
+
+  const allElements = Array.from(
+    primaryRoot.querySelectorAll<HTMLElement>('label, div.ui-outputlabel, span.ui-outputlabel, div, span, th, strong, b, legend')
+  );
+  let targetLabel: HTMLElement | null = null;
+
+  for (const name of labelNames) {
+    const targetUpper = name.trim().toUpperCase();
+    const targetNorm = normalizeText(name);
+    for (const el of allElements) {
+      const rawText = (el.textContent || '').trim().toUpperCase();
+      const normText = normalizeText(el.textContent || '');
+      if (rawText === targetUpper || rawText === `${targetUpper}:` || normText === targetNorm) {
+        if (el.tagName.toLowerCase() === 'label' || el.children.length <= 1) {
+          targetLabel = el;
+          break;
+        }
+      }
+    }
+    if (targetLabel) break;
+  }
+
+  if (!targetLabel) {
+    for (const name of labelNames) {
+      const targetNorm = normalizeText(name);
+      for (const el of allElements) {
+        const normText = normalizeText(el.textContent || '');
+        if (normText.startsWith(targetNorm) && normText.length <= targetNorm.length + 25) {
+          if (el.tagName.toLowerCase() === 'label' || el.children.length <= 1) {
+            targetLabel = el;
+            break;
+          }
+        }
+      }
+      if (targetLabel) break;
+    }
+  }
+
+  const containsOtherLabel = (el: HTMLElement): boolean => {
+    if (!targetLabel) return false;
+    const labels = Array.from(el.querySelectorAll<HTMLElement>('label, div.ui-outputlabel, span.ui-outputlabel, legend, strong, b'));
+    for (const lbl of labels) {
+      if (lbl === targetLabel) continue;
+      const norm = normalizeText(lbl.textContent || '');
+      if (!norm || norm.length > 40) continue;
+      if (otherFieldNorms.some(other => norm === other || norm.startsWith(`${other} `))) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  if (targetLabel) {
+    let curr: HTMLElement | null = targetLabel.parentElement;
+    let depth = 0;
+    while (curr && depth < 4 && curr !== primaryRoot) {
+      const menus = Array.from(curr.querySelectorAll<HTMLElement>('div.ui-selectcheckboxmenu, .ui-selectcheckboxmenu'));
+      if (menus.length > 1 || containsOtherLabel(curr)) {
+        break;
+      }
+      if (menus.length === 1) {
+        const menu = menus[0]!;
+        return { label: targetLabel, menu, menuId: menu.id || null };
+      }
+      curr = curr.parentElement;
+      depth++;
+    }
+  }
+
+  // Fallback por pistas de ID (ex: checkExperienceValues, metodologia)
+  if (fallbackIdHints && fallbackIdHints.length > 0) {
+    const allMenus = Array.from(
+      primaryRoot.querySelectorAll<HTMLElement>('div.ui-selectcheckboxmenu, .ui-selectcheckboxmenu')
+    );
+    for (const hint of fallbackIdHints) {
+      const hLower = hint.toLowerCase();
+      const matched = allMenus.find(m => (m.id || '').toLowerCase().includes(hLower));
+      if (matched) {
+        return { label: targetLabel, menu: matched, menuId: matched.id || null };
+      }
+    }
+  }
+
+  return { label: targetLabel, menu: null, menuId: null };
+}
+
+function isPanelElementVisible(panel: HTMLElement): boolean {
+  if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+    const cs = window.getComputedStyle(panel);
+    if (cs.display === 'none' || cs.visibility === 'hidden') return false;
+  }
+  const inlineStyle = (panel.getAttribute('style') || '').toLowerCase();
+  if (inlineStyle.includes('display: none') || inlineStyle.includes('display:none')) return false;
+  return true;
+}
+
+function findCheckboxMenuPanel(
+  menu: HTMLElement,
+  visibleBefore?: Set<HTMLElement>
+): HTMLElement | null {
+  if (typeof document === 'undefined') return null;
+
+  if (menu.id) {
+    const byId = document.getElementById(`${menu.id}_panel`);
+    if (byId) return byId;
+  }
+
+  const allPanels = Array.from(document.querySelectorAll<HTMLElement>('.ui-selectcheckboxmenu-panel'));
+  if (visibleBefore) {
+    const newlyVisible = allPanels.find(p => !visibleBefore.has(p) && isPanelElementVisible(p));
+    if (newlyVisible) return newlyVisible;
+  }
+
+  return allPanels.find(p => isPanelElementVisible(p)) || null;
+}
+
+/**
+ * Extrai todos os itens selecionáveis de um painel PrimeFaces (.ui-selectcheckboxmenu-panel),
+ * ignorando rigorosamente o checkbox "Selecionar todos" do cabeçalho (.ui-selectcheckboxmenu-header).
+ */
+export function extractSelectCheckboxMenuItems(panel: HTMLElement): SelectCheckboxMenuItemInfo[] {
+  const itemNodes = Array.from(
+    panel.querySelectorAll<HTMLElement>(
+      '.ui-selectcheckboxmenu-items li.ui-selectcheckboxmenu-item, ul.ui-selectcheckboxmenu-items > li, .ui-selectcheckboxmenu-list li.ui-selectcheckboxmenu-item, .ui-selectcheckboxmenu-items-wrapper tbody tr'
+    )
+  ).filter(node => !node.closest('.ui-selectcheckboxmenu-header'));
+
+  const items: SelectCheckboxMenuItemInfo[] = [];
+
+  for (const li of itemNodes) {
+    const checkboxBox = li.querySelector<HTMLElement>('.ui-chkbox-box');
+    const input = li.querySelector<HTMLInputElement>('input[type="checkbox"]');
+    const labelEl = li.querySelector<HTMLElement>('label');
+    const rawText = (labelEl?.textContent || li.textContent || '').replace(/\s+/g, ' ').trim();
+    if (!rawText) continue;
+
+    const isDisabled =
+      li.classList.contains('ui-state-disabled') ||
+      Boolean(input?.disabled) ||
+      Boolean(checkboxBox?.classList.contains('ui-state-disabled'));
+
+    const isChecked =
+      Boolean(input?.checked) ||
+      Boolean(checkboxBox?.classList.contains('ui-state-active')) ||
+      li.classList.contains('ui-state-highlight');
+
+    items.push({
+      li,
+      checkboxBox,
+      input,
+      labelEl,
+      labelText: rawText,
+      isChecked,
+      isDisabled,
+    });
+  }
+
+  return items;
+}
+
+/**
+ * Lê as opções disponíveis de um <p:selectCheckboxMenu> de forma segura
+ * (usa o painel já presente no DOM quando disponível ou abre/fecha rapidamente).
+ */
+async function readSelectCheckboxMenuOptions(menu: HTMLElement): Promise<string[]> {
+  let panel = findCheckboxMenuPanel(menu);
+  let openedHere = false;
+
+  if (!panel || extractSelectCheckboxMenuItems(panel).length === 0) {
+    const visibleBefore = new Set(
+      typeof document !== 'undefined'
+        ? Array.from(document.querySelectorAll<HTMLElement>('.ui-selectcheckboxmenu-panel')).filter(isPanelElementVisible)
+        : []
+    );
+    const trigger = menu.querySelector<HTMLElement>('.ui-selectcheckboxmenu-trigger, a, button') || menu;
+    trigger.click();
+    openedHere = true;
+    await new Promise(r => setTimeout(r, 220));
+    await waitForPrimeFacesAjaxIdle(1000);
+    panel = findCheckboxMenuPanel(menu, visibleBefore);
+  }
+
+  const labels = panel
+    ? extractSelectCheckboxMenuItems(panel)
+      .map(it => it.labelText)
+      .filter(t => !isSelectPlaceholderLabel(normalizeText(t)))
+    : [];
+
+  if (openedHere && panel && isPanelElementVisible(panel)) {
+    const closeBtn = panel.querySelector<HTMLElement>('.ui-selectcheckboxmenu-close');
+    if (closeBtn) {
+      closeBtn.click();
+    } else {
+      const trigger = menu.querySelector<HTMLElement>('.ui-selectcheckboxmenu-trigger') || menu;
+      trigger.click();
+    }
+    await new Promise(r => setTimeout(r, 120));
+  }
+
+  return labels;
+}
+
+/**
+ * Abre o <p:selectCheckboxMenu>, desmarca itens fora do conjunto desejado,
+ * marca os itens selecionados e fecha o painel aguardando eventual AJAX PrimeFaces.
+ * Inclui retentativa automática caso o painel ainda esteja montando ou não confirme a marcação.
+ */
+export async function applySelectCheckboxMenuSelections(
+  menu: HTMLElement,
+  selectMatcher: (availableLabels: string[]) => string[],
+  maxAttempts = 2
+): Promise<{ foundPanel: boolean; availableCount: number; selectedLabels: string[] }> {
+  const closeMenuPanel = async (panel: HTMLElement | null, trigger: HTMLElement) => {
+    if (!panel || !isPanelElementVisible(panel)) return;
+    const closeBtn = panel.querySelector<HTMLElement>('.ui-selectcheckboxmenu-close');
+    if (closeBtn) {
+      closeBtn.click();
+    } else {
+      trigger.click();
+    }
+    await new Promise(r => setTimeout(r, 120));
+    if (isPanelElementVisible(panel) && typeof document !== 'undefined' && document.body) {
+      document.body.click();
+    }
+  };
+
+  let lastResult: { foundPanel: boolean; availableCount: number; selectedLabels: string[] } = {
+    foundPanel: false,
+    availableCount: 0,
+    selectedLabels: [],
+  };
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const visibleBefore = new Set(
+      typeof document !== 'undefined'
+        ? Array.from(document.querySelectorAll<HTMLElement>('.ui-selectcheckboxmenu-panel')).filter(isPanelElementVisible)
+        : []
+    );
+
+    let panel = findCheckboxMenuPanel(menu);
+    const trigger = menu.querySelector<HTMLElement>('.ui-selectcheckboxmenu-trigger') || menu;
+
+    if (!panel || !isPanelElementVisible(panel)) {
+      trigger.click();
+      const deadline = Date.now() + 1000;
+      while (Date.now() < deadline) {
+        await new Promise(r => setTimeout(r, 140));
+        panel = findCheckboxMenuPanel(menu, visibleBefore);
+        if (panel && extractSelectCheckboxMenuItems(panel).length > 0 && isPanelElementVisible(panel)) {
+          break;
+        }
+      }
+      await waitForPrimeFacesAjaxIdle(800);
+      if (!panel) {
+        panel = findCheckboxMenuPanel(menu, visibleBefore);
+      }
+    }
+
+    if (!panel || (!isPanelElementVisible(panel) && attempt < maxAttempts)) {
+      lastResult = { foundPanel: Boolean(panel), availableCount: 0, selectedLabels: [] };
+      if (attempt < maxAttempts) {
+        await new Promise(r => setTimeout(r, 300));
+        continue;
+      }
+      return lastResult;
+    }
+
+    const items = extractSelectCheckboxMenuItems(panel).filter(
+      it => !it.isDisabled && !isSelectPlaceholderLabel(normalizeText(it.labelText))
+    );
+
+    if (items.length === 0) {
+      await closeMenuPanel(panel, trigger);
+      return { foundPanel: true, availableCount: 0, selectedLabels: [] };
+    }
+
+    const availableLabels = items.map(it => it.labelText);
+    const desiredList = selectMatcher(availableLabels);
+    const desiredNormSet = new Set(desiredList.map(d => normalizeText(d)));
+    const selectedLabels: string[] = [];
+
+    for (const item of items) {
+      const wantChecked = desiredNormSet.has(normalizeText(item.labelText));
+      const currentChecked =
+        Boolean(item.input?.checked) ||
+        Boolean(item.checkboxBox?.classList.contains('ui-state-active')) ||
+        item.li.classList.contains('ui-state-highlight');
+
+      if (wantChecked) {
+        selectedLabels.push(item.labelText);
+      }
+
+      if (currentChecked !== wantChecked) {
+        const clickTarget = item.checkboxBox || item.labelEl || item.input || item.li;
+        clickTarget.click();
+        await new Promise(r => setTimeout(r, 35));
+      }
+    }
+
+    // Verifica pós-clique se ao menos um item desejado ficou realmente marcado
+    const freshItems = extractSelectCheckboxMenuItems(panel).filter(
+      it => !it.isDisabled && !isSelectPlaceholderLabel(normalizeText(it.labelText))
+    );
+    const confirmedSelected = freshItems
+      .filter(it => Boolean(it.input?.checked) || Boolean(it.checkboxBox?.classList.contains('ui-state-active')) || it.li.classList.contains('ui-state-highlight'))
+      .map(it => it.labelText);
+
+    await closeMenuPanel(panel, trigger);
+    await waitForPrimeFacesAjaxIdle(1200);
+
+    lastResult = {
+      foundPanel: true,
+      availableCount: items.length,
+      selectedLabels: confirmedSelected.length > 0 ? confirmedSelected : selectedLabels,
+    };
+
+    if (desiredList.length === 0 || confirmedSelected.length > 0) {
+      return lastResult;
+    }
+
+    if (attempt < maxAttempts) {
+      await new Promise(r => setTimeout(r, 300));
+    }
+  }
+
+  return lastResult;
+}
+
 async function waitForPrimeFacesAjaxIdle(timeoutMs = 2500): Promise<void> {
+  if (typeof document === 'undefined') return;
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
     const loadingCandidates = Array.from(
@@ -1368,11 +1904,11 @@ async function waitForPrimeFacesAjaxIdle(timeoutMs = 2500): Promise<void> {
     );
     const isBusy = loadingCandidates.some(el => {
       if (el.id.startsWith('ps-iescolar')) return false;
-      const st = window.getComputedStyle ? window.getComputedStyle(el) : null;
+      const st = typeof window !== 'undefined' && window.getComputedStyle ? window.getComputedStyle(el) : null;
       if (st && (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') === 0)) {
         return false;
       }
-      return el.offsetParent !== null || (st?.position === 'fixed' && st?.display !== 'none');
+      return Boolean(el.offsetParent) || (st?.position === 'fixed' && st?.display !== 'none');
     });
     if (!isBusy) return;
     await new Promise(r => setTimeout(r, 150));
@@ -1400,6 +1936,9 @@ export interface IescolarCalendarScanResult {
   futureDates: IescolarScannedDate[];
   weekdayLessonsMap?: Record<number, number>;
   weekdayLessonsSummary?: string;
+  bnccOptions?: string[];
+  methodologyOptions?: string[];
+  detectedEditors?: string[];
   error?: string;
 }
 
@@ -1451,7 +1990,7 @@ export function parseCalendarMonthYear(
     }
     if (isNaN(year)) {
       const yMatch = (titleText || '').match(/(20\d{2})/);
-      if (yMatch) year = parseInt(yMatch[1], 10);
+      if (yMatch && yMatch[1]) year = parseInt(yMatch[1], 10);
     }
   }
 
@@ -1527,7 +2066,7 @@ function isCalendarDayCellDisabled(cell: HTMLElement): boolean {
 export function isChromaticBackgroundColor(bg: string): boolean {
   if (!bg) return false;
   const match = bg.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)/i);
-  if (!match) return false;
+  if (!match || !match[1] || !match[2] || !match[3]) return false;
   const r = parseInt(match[1], 10);
   const g = parseInt(match[2], 10);
   const b = parseInt(match[3], 10);
@@ -1812,7 +2351,131 @@ export async function fillIescolarSingleDate(
     }
   }
 
-  // 5. Preenchimento do Conteúdo / Objeto de Conhecimento (Localizado pelo label CONTEÚDO no formulário)
+  // 5. Preenchimento de HABILIDADES BNCC (p:selectCheckboxMenu ou checkboxes em document)
+  const bnccMenuMatch = findSelectCheckboxMenuByLabel(
+    ['HABILIDADES BNCC', 'HABILIDADE BNCC', 'BNCC', 'HABILIDADES'],
+    form,
+    ['checkExperienceValues', 'bncc', 'habilidade']
+  );
+
+  let bnccSelectedCount = 0;
+  let bnccAvailableCount = 0;
+  if (bnccMenuMatch.menu) {
+    const bnccRes = await applySelectCheckboxMenuSelections(bnccMenuMatch.menu, availableLabels => {
+      const match = matchIescolarBnccOptions(
+        group.combinedBncc,
+        group.combinedTopic,
+        group.combinedMethodology,
+        availableLabels
+      );
+      return match.selected;
+    });
+    bnccAvailableCount = bnccRes.availableCount;
+    bnccSelectedCount = bnccRes.selectedLabels.length;
+    form = getLiveForm();
+  } else if (typeof document !== 'undefined') {
+    const bnccInputs = Array.from(
+      document.querySelectorAll<HTMLInputElement>('input[id*="checkExperienceValues:"]')
+    ).filter(inp => !inp.id.endsWith('_focus'));
+
+    if (bnccInputs.length > 0) {
+      const labelToInput = new Map<string, HTMLInputElement>();
+      for (const inp of bnccInputs) {
+        setPrimeFacesCheckbox(inp, false, document);
+        const lbl = findLabelForCheckbox(inp, document);
+        const txt = (lbl?.textContent || '').replace(/\s+/g, ' ').trim();
+        if (txt) labelToInput.set(txt, inp);
+      }
+      bnccAvailableCount = labelToInput.size;
+
+      const match = matchIescolarBnccOptions(
+        group.combinedBncc,
+        group.combinedTopic,
+        group.combinedMethodology,
+        Array.from(labelToInput.keys())
+      );
+
+      for (const lblText of match.selected) {
+        const inp = labelToInput.get(lblText);
+        if (inp && setPrimeFacesCheckbox(inp, true, document)) {
+          bnccSelectedCount++;
+        }
+      }
+      form = getLiveForm();
+    }
+  }
+
+  // Só alerta se o diário realmente possuir opções BNCC cadastradas no portal e nenhuma pôde ser marcada
+  if (bnccAvailableCount > 0 && bnccSelectedCount === 0) {
+    unmappedWarnings.push(`Não foi possível confirmar a marcação automática em Habilidades BNCC. Confira antes de salvar.`);
+  }
+
+  // 6. Preenchimento de METODOLOGIAS (p:selectCheckboxMenu oficial do iEscolar ou checkboxes inline)
+  const metMenuMatch = findSelectCheckboxMenuByLabel(
+    ['METODOLOGIAS', 'METODOLOGIA'],
+    form,
+    ['metodologia', 'j_idt147:0']
+  );
+
+  let checkedMetCount = 0;
+  let metAvailableCount = 0;
+  if (metMenuMatch.menu) {
+    const metRes = await applySelectCheckboxMenuSelections(metMenuMatch.menu, availableLabels => {
+      const match = selectIescolarMethodologyOptions(
+        group.combinedMethodology,
+        group.combinedTopic,
+        group.combinedRecursos,
+        availableLabels
+      );
+      return match.selected;
+    });
+    metAvailableCount = metRes.availableCount;
+    checkedMetCount = metRes.selectedLabels.length;
+    form = getLiveForm();
+  } else if (typeof document !== 'undefined') {
+    const metInputs = Array.from(
+      document.querySelectorAll<HTMLInputElement>(
+        '#formRegistroAula input[id*="j_idt147:0:"], #formRegistroAula input[type="checkbox"], input[id*="metodologia"][type="checkbox"]'
+      )
+    ).filter(inp => {
+      if (!inp.id || inp.id.endsWith('_focus')) return false;
+      if (inp.id.includes('checkAulas') || inp.id.includes('checkExperienceValues')) return false;
+      const lbl = findLabelForCheckbox(inp, document);
+      return Boolean(lbl && (lbl.textContent || '').trim().length >= 5);
+    });
+
+    if (metInputs.length > 0) {
+      const labelToInput = new Map<string, HTMLInputElement>();
+      for (const inp of metInputs) {
+        setPrimeFacesCheckbox(inp, false, document);
+        const lbl = findLabelForCheckbox(inp, document);
+        const txt = (lbl?.textContent || '').replace(/\s+/g, ' ').trim();
+        if (txt) labelToInput.set(txt, inp);
+      }
+      metAvailableCount = labelToInput.size;
+
+      const match = selectIescolarMethodologyOptions(
+        group.combinedMethodology,
+        group.combinedTopic,
+        group.combinedRecursos,
+        Array.from(labelToInput.keys())
+      );
+
+      for (const lblText of match.selected) {
+        const inp = labelToInput.get(lblText);
+        if (inp && setPrimeFacesCheckbox(inp, true, document)) {
+          checkedMetCount++;
+        }
+      }
+      form = getLiveForm();
+    }
+  }
+
+  if (metAvailableCount > 0 && checkedMetCount === 0) {
+    unmappedWarnings.push('Não foi possível confirmar a marcação automática em Metodologias. Confira o seletor.');
+  }
+
+  // 7. Preenchimento do Conteúdo / Objeto de Conhecimento (Localizado pelo label CONTEÚDO no formulário)
   const conteudoResult = await setConteudoInIescolarEditor(group.combinedTopic);
   if (!conteudoResult.success) {
     return {
@@ -1835,106 +2498,63 @@ export async function fillIescolarSingleDate(
   };
   claimEditor(conteudoResult.elements);
 
-  // 6. Preenchimento de METODOLOGIAS (checkboxes oficiais do iEscolar + fallback em OUTRAS METODOLOGIAS)
-  if (group.combinedMethodology) {
-    const metInputs = Array.from(
-      form.querySelectorAll<HTMLInputElement>('input[id*="j_idt147:0:"], input[type="checkbox"]')
-    ).filter(inp => {
-      if (!inp.id || inp.id.endsWith('_focus')) return false;
-      if (inp.id.includes('checkAulas') || inp.id.includes('checkExperienceValues')) return false;
-      // Garante que pertence ao bloco de metodologias (tem label descritivo de metodologia)
-      const lbl = findLabelForCheckbox(inp, form);
-      return Boolean(lbl && (lbl.textContent || '').trim().length >= 5);
-    });
+  // 8. Preenchimento de OUTRAS METODOLOGIAS (CKEditor próprio, se presente no formulário)
+  const outrasMetElements = findEditorBlockByLabel(['OUTRAS METODOLOGIAS', 'OUTRA METODOLOGIA'], form, claimed);
+  if (outrasMetElements.textarea || outrasMetElements.iframe) {
+    const metEditorText =
+      group.combinedMethodology ||
+      'Mediação pedagógica dialogada com acompanhamento contínuo dos estudantes.';
+    await setEditorValueByElements(outrasMetElements, metEditorText);
+    claimEditor(outrasMetElements);
+  } else if (checkedMetCount === 0 && group.combinedMethodology) {
+    unmappedWarnings.push('Metodologia não correspondeu às opções marcáveis do formulário.');
+  }
 
-    const labelToInput = new Map<string, HTMLInputElement>();
-    for (const inp of metInputs) {
-      // Limpa marcações anteriores para evitar herança entre aulas no registro em lote
-      setPrimeFacesCheckbox(inp, false, form);
-      const lbl = findLabelForCheckbox(inp, form);
-      const txt = (lbl?.textContent || '').trim();
-      if (txt) labelToInput.set(txt, inp);
-    }
-
-    const matchedLabels = matchIescolarMethodologyLabels(
-      group.combinedMethodology,
-      Array.from(labelToInput.keys())
+  // 9. Recursos Didáticos (CKEditor próprio: RECURSOS DIDÁTICOS — preenchido sempre que o campo existir)
+  const recursosText =
+    group.combinedRecursos || 'Quadro branco, marcador, atividade impressa e material de apoio didático.';
+  const recElements = findEditorBlockByLabel(['RECURSOS DIDÁTICOS', 'RECURSOS DIDATICOS', 'RECURSOS'], form, claimed);
+  if (recElements.textarea || recElements.iframe) {
+    await setEditorValueByElements(recElements, recursosText);
+    claimEditor(recElements);
+  } else if (group.combinedRecursos) {
+    const recArea = form.querySelector<HTMLTextAreaElement | HTMLInputElement>(
+      'textarea[id*="recurso"], textarea[name*="recurso"], textarea[id*="didatico"], input[id*="recurso"]'
     );
-
-    let checkedMetCount = 0;
-    for (const lblText of matchedLabels) {
-      const inp = labelToInput.get(lblText);
-      if (inp && setPrimeFacesCheckbox(inp, true, form)) {
-        checkedMetCount++;
-      }
-    }
-
-    // Se nenhuma checkbox oficial casou, preenche o CKEditor "OUTRAS METODOLOGIAS"
-    if (checkedMetCount === 0) {
-      const outrasMet = findEditorBlockByLabel(['OUTRAS METODOLOGIAS', 'METODOLOGIA', 'METODOLOGIAS'], form, claimed);
-      if (outrasMet.textarea || outrasMet.iframe) {
-        await setEditorValueByElements(outrasMet, group.combinedMethodology);
-        claimEditor(outrasMet);
-      } else {
-        unmappedWarnings.push('Metodologia não correspondeu às opções marcáveis do formulário.');
-      }
-    }
-  }
-
-  // 7. Recursos Didáticos (CKEditor próprio: RECURSOS DIDÁTICOS)
-  if (group.combinedRecursos) {
-    const recElements = findEditorBlockByLabel(['RECURSOS DIDÁTICOS', 'RECURSOS DIDATICOS', 'RECURSOS'], form, claimed);
-    if (recElements.textarea || recElements.iframe) {
-      await setEditorValueByElements(recElements, group.combinedRecursos);
-      claimEditor(recElements);
+    if (recArea && !(recArea instanceof HTMLTextAreaElement && claimed.textareas!.has(recArea))) {
+      injectValue(recArea, group.combinedRecursos);
     } else {
-      const recArea = form.querySelector<HTMLTextAreaElement | HTMLInputElement>(
-        'textarea[id*="recurso"], textarea[name*="recurso"], textarea[id*="didatico"], input[id*="recurso"]'
-      );
-      if (recArea && !(recArea instanceof HTMLTextAreaElement && claimed.textareas!.has(recArea))) {
-        injectValue(recArea, group.combinedRecursos);
-      } else {
-        unmappedWarnings.push('Campo de Recursos Didáticos não localizado na tela.');
-      }
+      unmappedWarnings.push('Campo de Recursos Didáticos não localizado na tela.');
     }
   }
 
-  // 8. Atividade (CKEditor próprio: ATIVIDADE — opcional se houver coluna na planilha)
-  if (group.combinedAtividade) {
-    const ativElements = findEditorBlockByLabel(['ATIVIDADE', 'ATIVIDADES'], form, claimed);
-    if (ativElements.textarea || ativElements.iframe) {
-      await setEditorValueByElements(ativElements, group.combinedAtividade);
-      claimEditor(ativElements);
-    }
+  // 10. Atividade / Avaliação (CKEditor próprio, se existir na página — nunca fica vazio)
+  const ativElements = findEditorBlockByLabel(
+    ['ATIVIDADE', 'ATIVIDADES', 'AVALIAÇÃO', 'AVALIACAO'],
+    form,
+    claimed
+  );
+  if (ativElements.textarea || ativElements.iframe) {
+    const ativText =
+      group.combinedAtividade ||
+      group.combinedObservations ||
+      `Atividade prática e dialogada de fixação sobre: ${group.combinedTopic.slice(0, 140)}.`;
+    await setEditorValueByElements(ativElements, ativText);
+    claimEditor(ativElements);
   }
 
-  // 9. Habilidades BNCC (checkboxes formRegistroAula:checkExperienceValues)
-  if (group.combinedBncc) {
-    const bnccInputs = Array.from(
-      form.querySelectorAll<HTMLInputElement>('input[id*="checkExperienceValues:"]')
-    ).filter(inp => !inp.id.endsWith('_focus'));
-
-    if (bnccInputs.length > 0) {
-      const codes = group.combinedBncc
-        .split(/[;,\s]+/)
-        .map(c => normalizeText(c))
-        .filter(c => c.length >= 4);
-
-      let bnccMatched = 0;
-      for (const inp of bnccInputs) {
-        const lbl = findLabelForCheckbox(inp, form);
-        const normLbl = normalizeText(lbl?.textContent || '');
-        if (codes.some(code => normLbl.includes(code))) {
-          if (setPrimeFacesCheckbox(inp, true, form)) {
-            bnccMatched++;
-          }
-        }
-      }
-      if (bnccMatched === 0) {
-        unmappedWarnings.push(`Nenhuma habilidade BNCC correspondente a "${group.combinedBncc}" foi encontrada na lista deste diário.`);
-      }
-    }
-    // Se bnccInputs.length === 0, o diário não possui habilidades BNCC cadastradas no iEscolar (não é erro)
+  // 11. Observações (CKEditor próprio, se existir na página — nunca fica vazio)
+  const obsElements = findEditorBlockByLabel(
+    ['OBSERVAÇÕES', 'OBSERVACOES', 'OBSERVAÇÃO', 'OBSERVACAO'],
+    form,
+    claimed
+  );
+  if (obsElements.textarea || obsElements.iframe) {
+    const obsText =
+      group.combinedObservations ||
+      'Acompanhamento contínuo da participação e desenvolvimento dos estudantes.';
+    await setEditorValueByElements(obsElements, obsText);
+    claimEditor(obsElements);
   }
 
   // Rola suavemente para o editor de Conteúdo preenchido para facilitar conferência
@@ -1962,8 +2582,8 @@ export function findIescolarSaveButton(rootElement?: HTMLElement | null): HTMLEl
     rootElement ||
     (typeof document !== 'undefined'
       ? document.querySelector<HTMLElement>('#formRegistroAula') ||
-        document.querySelector<HTMLElement>('form[id*="RegistroAula"]') ||
-        document.body
+      document.querySelector<HTMLElement>('form[id*="RegistroAula"]') ||
+      document.body
       : null);
 
   if (!root) return null;
@@ -2017,7 +2637,7 @@ async function syncEditorsAndTriggerSave(
           ta.dispatchEvent(new Event('input', { bubbles: true }));
           ta.dispatchEvent(new Event('change', { bubbles: true }));
         }
-      } catch {}
+      } catch { }
     }
   }
 
@@ -2060,7 +2680,7 @@ function readPrimeFacesGrowlState(): {
     const norm = normalizeText(txt);
     const hasErrIcon = Boolean(
       item.querySelector('.ui-growl-image-error, .ui-growl-image-fatal, .ui-messages-error-icon') ||
-        item.closest('.ui-messages-error, .ui-messages-fatal')
+      item.closest('.ui-messages-error, .ui-messages-fatal')
     );
     const hasErrText =
       norm.includes('erro') ||
@@ -2401,12 +3021,12 @@ function renderIescolarBatchHud(
       </div>
       <div style="max-height: 120px; overflow-y: auto; background: #141416; border: 1px solid #27272a; border-radius: 6px; padding: 6px; font-size: 10px;">
         ${queue.logs.length === 0
-          ? `<span style="color: #71717a;">Aguardando confirmação da primeira aula...</span>`
-          : queue.logs.slice(-6).reverse().map(l => {
-              const col = l.status === 'saved' ? '#34d399' : l.status === 'skipped' ? '#38bdf8' : '#f87171';
-              const ico = l.status === 'saved' ? '✅' : l.status === 'skipped' ? '⏭️' : '⚠️';
-              return `<div style="color: ${col}; padding: 2px 0; border-bottom: 1px solid #1f1f23;"><strong>${ico} ${l.date}:</strong> ${l.detail}</div>`;
-            }).join('')}
+      ? `<span style="color: #71717a;">Aguardando confirmação da primeira aula...</span>`
+      : queue.logs.slice(-6).reverse().map(l => {
+        const col = l.status === 'saved' ? '#34d399' : l.status === 'skipped' ? '#38bdf8' : '#f87171';
+        const ico = l.status === 'saved' ? '✅' : l.status === 'skipped' ? '⏭️' : '⚠️';
+        return `<div style="color: ${col}; padding: 2px 0; border-bottom: 1px solid #1f1f23;"><strong>${ico} ${l.date}:</strong> ${l.detail}</div>`;
+      }).join('')}
       </div>
       <div style="display: flex; justify-content: flex-end; gap: 6px;">
         ${!finished ? `
@@ -2453,6 +3073,7 @@ async function runIescolarPersistentBatch(queue: IescolarBatchQueueState): Promi
     }
 
     const nextGroup = queue.pendingGroups[0];
+    if (!nextGroup) continue;
     const attemptNumber = (queue.currentDateAttempts || 0) + 1;
     const attemptBadge = attemptNumber > 1 ? ` (tentativa ${attemptNumber}/${IESCOLAR_MAX_ATTEMPTS_PER_DATE})` : '';
     renderIescolarBatchHud(queue, `⏳ Preenchendo ${nextGroup.date}${attemptBadge}...`);
@@ -2748,7 +3369,8 @@ export async function resumeIescolarBatchIfActive(): Promise<void> {
   }
 
   // Continua automaticamente para a próxima aula pendente!
-  renderIescolarBatchHud(queue, `🔄 Página atualizada! Continuando para ${queue.pendingGroups[0].date}...`);
+  const nextPendingDate = queue.pendingGroups[0]?.date ?? '';
+  renderIescolarBatchHud(queue, `🔄 Página atualizada! Continuando para ${nextPendingDate}...`);
   await new Promise(r => setTimeout(r, 900));
   await runIescolarPersistentBatch(queue);
 }
@@ -2929,14 +3551,14 @@ export function showIescolarPreviewModal(
 
             <div style="max-height: 220px; overflow-y: auto; background: #141416; border: 1px solid #27272a; border-radius: 8px; padding: 8px; display: flex; flex-direction: column; gap: 4px;">
               ${bp.logs.length === 0
-                ? `<span style="font-size: 11px; color: #71717a;">Iniciando preenchimento e salvamento da primeira aula...</span>`
-                : bp.logs.slice().reverse().map(log => {
-                    const col = log.status === 'saved' ? '#34d399' : log.status === 'skipped' ? '#38bdf8' : '#f87171';
-                    const ico = log.status === 'saved' ? '✅' : log.status === 'skipped' ? '⏭️' : '⚠️';
-                    return `<div style="font-size: 11px; color: ${col}; padding: 4px 6px; border-bottom: 1px solid #1f1f23;">
+          ? `<span style="font-size: 11px; color: #71717a;">Iniciando preenchimento e salvamento da primeira aula...</span>`
+          : bp.logs.slice().reverse().map(log => {
+            const col = log.status === 'saved' ? '#34d399' : log.status === 'skipped' ? '#38bdf8' : '#f87171';
+            const ico = log.status === 'saved' ? '✅' : log.status === 'skipped' ? '⏭️' : '⚠️';
+            return `<div style="font-size: 11px; color: ${col}; padding: 4px 6px; border-bottom: 1px solid #1f1f23;">
                       <strong>${ico} ${log.date}:</strong> ${log.detail}
                     </div>`;
-                  }).join('')}
+          }).join('')}
             </div>
           </div>
 
@@ -3070,10 +3692,10 @@ export function showIescolarPreviewModal(
               </span>
               <span style="font-size: 11px; color: ${effectiveRequiresSelection ? '#eab308' : '#34d399'}; font-weight: 700;">
                 ${userExplicitlySelectedSheet && currentSheet
-                  ? `✅ ${currentSheet.sheetName} (${currentSheet.lessons.length} aulas)`
-                  : (!effectiveRequiresSelection && currentSheet
-                    ? `${currentSheet.sheetName} (${currentSheet.lessons.length} aulas)`
-                    : 'Aguardando seleção manual')}
+        ? `✅ ${currentSheet.sheetName} (${currentSheet.lessons.length} aulas)`
+        : (!effectiveRequiresSelection && currentSheet
+          ? `${currentSheet.sheetName} (${currentSheet.lessons.length} aulas)`
+          : 'Aguardando seleção manual')}
               </span>
             </div>
 
@@ -3204,8 +3826,8 @@ export function showIescolarPreviewModal(
             <!-- Instruções de Fluxo -->
             <div style="background: rgba(56, 189, 248, 0.06); border: 1px solid rgba(56, 189, 248, 0.2); border-radius: 6px; padding: 8px 10px; font-size: 11px; color: #38bdf8; line-height: 1.4;">
               ${activeFilter === 'pending'
-                ? '💡 <strong>Pendentes:</strong> Escolha uma data e clique em <strong>Preencher</strong> (manual) ou <strong>Salvar</strong> (automático).'
-                : '✅ <strong>Já no Diário / Feitas:</strong> Aulas detectadas no diário ou já preenchidas. Se esqueceu de salvar alguma, clique em <strong>Refazer</strong>.'}
+        ? '💡 <strong>Pendentes:</strong> Escolha uma data e clique em <strong>Preencher</strong> (manual) ou <strong>Salvar</strong> (automático).'
+        : '✅ <strong>Já no Diário / Feitas:</strong> Aulas detectadas no diário ou já preenchidas. Se esqueceu de salvar alguma, clique em <strong>Refazer</strong>.'}
             </div>
           `}
 
@@ -3214,20 +3836,20 @@ export function showIescolarPreviewModal(
             ${visibleGroups.length === 0 ? `
               <div style="text-align: center; padding: 30px 10px; color: #a1a1aa; font-size: 12px; background: #141416; border-radius: 8px; border: 1px solid #27272a;">
                 ${activeFilter === 'pending'
-                  ? `<p style="color: #34d399; font-weight: 700;">🎉 Todas as aulas até a data de hoje já foram preenchidas/registradas!</p>
+          ? `<p style="color: #34d399; font-weight: 700;">🎉 Todas as aulas até a data de hoje já foram preenchidas/registradas!</p>
                      <span style="font-size: 10px; color: #71717a;">Datas futuras da planilha são preservadas para as próximas execuções.</span>`
-                  : `<p>Nenhuma aula registrada ou preenchida ainda neste diário.</p>`}
+          : `<p>Nenhuma aula registrada ou preenchida ainda neste diário.</p>`}
               </div>
             ` : visibleGroups.map((g, i) => {
-              const isReady = g.status === 'pronta';
-              const isReg = g.status === 'registrada';
-              const isConf = g.status === 'conferencia';
+            const isReady = g.status === 'pronta';
+            const isReg = g.status === 'registrada';
+            const isConf = g.status === 'conferencia';
 
-              const badgeColor = isReady ? '#34d399' : isReg ? '#38bdf8' : isConf ? '#fde047' : '#ef4444';
-              const badgeBg = isReady ? 'rgba(52, 211, 153, 0.15)' : isReg ? 'rgba(56, 189, 248, 0.15)' : isConf ? 'rgba(234, 179, 8, 0.15)' : 'rgba(239, 68, 68, 0.15)';
-              const badgeLabel = isReady ? 'PRONTA' : isReg ? 'FEITA / NO DIÁRIO' : isConf ? 'CONFERÊNCIA' : 'INCOMPATÍVEL';
+            const badgeColor = isReady ? '#34d399' : isReg ? '#38bdf8' : isConf ? '#fde047' : '#ef4444';
+            const badgeBg = isReady ? 'rgba(52, 211, 153, 0.15)' : isReg ? 'rgba(56, 189, 248, 0.15)' : isConf ? 'rgba(234, 179, 8, 0.15)' : 'rgba(239, 68, 68, 0.15)';
+            const badgeLabel = isReady ? 'PRONTA' : isReg ? 'FEITA / NO DIÁRIO' : isConf ? 'CONFERÊNCIA' : 'INCOMPATÍVEL';
 
-              return `
+            return `
                 <div style="
                   background: #141416;
                   border: 1px solid #27272a;
@@ -3392,7 +4014,7 @@ export function showIescolarPreviewModal(
                   </div>
                 </div>
               `;
-            }).join('')}
+          }).join('')}
           </div>
         </div>
 
@@ -3754,10 +4376,10 @@ export function formatIescolarDiaryLabel(item: {
     if (!s) return '';
     const clean = s.trim();
     if (clean.toUpperCase() === 'UNICA') return 'Única';
-    
+
     // Se for CICLO IV, Ciclo 4, etc.
     const mCiclo = clean.match(/^ciclo\s+(.+)$/i);
-    if (mCiclo) {
+    if (mCiclo && mCiclo[1]) {
       return `Ciclo ${mCiclo[1].toUpperCase()}`;
     }
 
@@ -3941,7 +4563,7 @@ export function scrapeIescolarDiariesFromDOM(source?: {
 
         if (!disciplina) {
           const mDisc = rowText.match(/(?:Disciplinas?|Componentes?\s*(?:Curriculares?)?)\s*[:\-]?\s*([^•\n\r\t,]+)/i);
-          if (mDisc) {
+          if (mDisc && mDisc[1]) {
             disciplina = mDisc[1].trim();
           } else {
             const common = ['Linguagem Matemática', 'Pensamento Computacional', 'Informática', 'Matemática', 'Língua Portuguesa', 'História', 'Geografia', 'Ciências', 'Artes', 'Educação Física', 'Inglês', 'Robótica'];
@@ -3956,10 +4578,13 @@ export function scrapeIescolarDiariesFromDOM(source?: {
 
         if (!code) {
           const mCode = rowText.match(/(?:Cód(?:igo)?\.?|Diário\s*(?:n[º°])?|ID)\s*[:\-]?\s*([0-9A-Za-z\-]+)/i);
-          if (mCode) {
+          if (mCode && mCode[1]) {
             code = mCode[1];
-          } else if (cells.length > 0 && /^\d+$/.test((cells[0].textContent || '').trim())) {
-            code = (cells[0].textContent || '').trim();
+          } else {
+            const firstCellText = (cells[0]?.textContent || '').trim();
+            if (cells.length > 0 && /^\d+$/.test(firstCellText)) {
+              code = firstCellText;
+            }
           }
         }
 
@@ -3995,7 +4620,7 @@ export function scrapeIescolarDiariesFromDOM(source?: {
         const turma = (text.match(/\b(UNICA|ÚNICA|[A-D])\b/i) || [])[0] || 'Única';
         const turno = (text.match(/\b(Noite|Manhã|Tarde|Vespertino|Matutino|Noturno|Integral)\b/i) || [])[0] || 'Noite';
         const mDisc = text.match(/(?:Disciplinas?|Componentes?)\s*[:\-]?\s*([^•\n\r\t,]+)/i);
-        let disciplina = mDisc ? mDisc[1].trim() : '';
+        let disciplina = mDisc && mDisc[1] ? mDisc[1].trim() : '';
         if (!disciplina) {
           const common = ['Linguagem Matemática', 'Pensamento Computacional', 'Informática', 'Matemática', 'Língua Portuguesa'];
           for (const c of common) {
@@ -4045,22 +4670,22 @@ export function scrapeIescolarDiariesFromDOM(source?: {
       let disciplina = '';
 
       // Tenta extrair diretamente das células <td> se houver 4 ou mais
-      const tdList = Array.from(rowHtml.matchAll(/<td[^>]*>([\s\S]*?)<\/td>/gi)).map(m => m[1].replace(/<[^>]+>/g, '').trim());
+      const tdList = Array.from(rowHtml.matchAll(/<td[^>]*>([\s\S]*?)<\/td>/gi)).map(m => (m[1] ?? '').replace(/<[^>]+>/g, '').trim());
       if (tdList.length >= 5) {
-        code = tdList[0];
-        serie = tdList[1];
-        turma = tdList[2];
-        turno = tdList[3];
-        disciplina = tdList[4];
+        code = tdList[0] ?? '';
+        serie = tdList[1] ?? '';
+        turma = tdList[2] ?? '';
+        turno = tdList[3] ?? '';
+        disciplina = tdList[4] ?? '';
       } else if (tdList.length === 4) {
-        serie = tdList[0];
-        turma = tdList[1];
-        turno = tdList[2];
-        disciplina = tdList[3];
+        serie = tdList[0] ?? '';
+        turma = tdList[1] ?? '';
+        turno = tdList[2] ?? '';
+        disciplina = tdList[3] ?? '';
       } else {
         const mCode = strippedText.match(/(?:Cód(?:igo)?\.?|Diário|ID)\s*[:\-]?\s*([0-9A-Za-z\-]+)/i)
           || rowHtml.match(/<td>\s*(\d{2,10})\s*<\/td>/i);
-        if (mCode) code = mCode[1];
+        if (mCode && mCode[1]) code = mCode[1];
 
         const mSerie = strippedText.match(/\b(CICLO\s*(?:I{1,3}|IV|V|VI|VII|VIII|IX|X|\d+))\b/i)
           || strippedText.match(/(?:Séries?|Series?|Ciclos?|Etapas?)\s*[:\-]?\s*([^•\n\r\t,]+)/i);
@@ -4075,7 +4700,7 @@ export function scrapeIescolarDiariesFromDOM(source?: {
         if (mTurno) turno = (mTurno[1] || mTurno[0]).trim();
 
         const mDisc = strippedText.match(/(?:Disciplinas?|Componentes?)\s*[:\-]?\s*([^•\n\r\t,]+)/i);
-        if (mDisc) {
+        if (mDisc && mDisc[1]) {
           disciplina = mDisc[1].trim();
         } else {
           const common = ['Linguagem Matemática', 'Pensamento Computacional', 'Informática', 'Matemática', 'Língua Portuguesa'];
@@ -4151,8 +4776,8 @@ export function getRecommendedIescolarSheetName(diary: IescolarDiaryInfo): strin
   const rawSuffix = diary.ciclo
     ? diary.ciclo
     : diary.serie
-    ? formatTitle(diary.serie)
-    : '';
+      ? formatTitle(diary.serie)
+      : '';
 
   const sanitizedDisc = disc.replace(/[\\/?*[\]:]/g, '').trim();
   const cleanSuffix = rawSuffix.replace(/[\\/?*[\]:]/g, '').trim();
@@ -4368,6 +4993,81 @@ export async function scanIescolarCalendarDates(): Promise<IescolarCalendarScanR
     return { count: 1, signature: '' };
   };
 
+  let capturedBnccOptions: string[] = [];
+  let capturedMethodologyOptions: string[] = [];
+  let capturedEditors: string[] = [];
+
+  const captureFormMetadataSnapshot = async () => {
+    try {
+      const liveForm =
+        document.querySelector<HTMLElement>('#formRegistroAula') ||
+        document.querySelector<HTMLElement>('form[id*="RegistroAula"]') ||
+        document.body;
+
+      if (capturedBnccOptions.length === 0) {
+        const bnccMatch = findSelectCheckboxMenuByLabel(
+          ['HABILIDADES BNCC', 'HABILIDADE BNCC', 'BNCC', 'HABILIDADES'],
+          liveForm,
+          ['checkExperienceValues', 'bncc', 'habilidade']
+        );
+        if (bnccMatch.menu) {
+          capturedBnccOptions = await readSelectCheckboxMenuOptions(bnccMatch.menu);
+        } else {
+          const inlineBncc = Array.from(
+            document.querySelectorAll<HTMLInputElement>('input[id*="checkExperienceValues:"]')
+          )
+            .filter(inp => !inp.id.endsWith('_focus'))
+            .map(inp => (findLabelForCheckbox(inp, document)?.textContent || '').replace(/\s+/g, ' ').trim())
+            .filter(t => t && !isSelectPlaceholderLabel(normalizeText(t)));
+          if (inlineBncc.length > 0) capturedBnccOptions = inlineBncc;
+        }
+      }
+
+      if (capturedMethodologyOptions.length === 0) {
+        const metMatch = findSelectCheckboxMenuByLabel(
+          ['METODOLOGIAS', 'METODOLOGIA'],
+          liveForm,
+          ['metodologia', 'j_idt147:0']
+        );
+        if (metMatch.menu) {
+          capturedMethodologyOptions = await readSelectCheckboxMenuOptions(metMatch.menu);
+        } else {
+          const inlineMet = Array.from(
+            document.querySelectorAll<HTMLInputElement>(
+              '#formRegistroAula input[id*="j_idt147:0:"], #formRegistroAula input[type="checkbox"], input[id*="metodologia"][type="checkbox"]'
+            )
+          )
+            .filter(inp => inp.id && !inp.id.endsWith('_focus') && !inp.id.includes('checkAulas') && !inp.id.includes('checkExperienceValues'))
+            .map(inp => (findLabelForCheckbox(inp, document)?.textContent || '').replace(/\s+/g, ' ').trim())
+            .filter(t => t.length >= 5 && !isSelectPlaceholderLabel(normalizeText(t)));
+          if (inlineMet.length > 0) capturedMethodologyOptions = inlineMet;
+        }
+      }
+
+      if (capturedEditors.length === 0) {
+        const editorChecks: Array<[string, string[]]> = [
+          ['CONTEÚDO', ['CONTEÚDO', 'CONTEUDO', 'OBJETO DE CONHECIMENTO', 'OBJETOS DE CONHECIMENTO']],
+          ['OUTRAS METODOLOGIAS', ['OUTRAS METODOLOGIAS', 'OUTRA METODOLOGIA']],
+          ['RECURSOS DIDÁTICOS', ['RECURSOS DIDÁTICOS', 'RECURSOS DIDATICOS', 'RECURSOS']],
+          ['ATIVIDADE', ['ATIVIDADE', 'ATIVIDADES', 'AVALIAÇÃO', 'AVALIACAO']],
+          ['OBSERVAÇÕES', ['OBSERVAÇÕES', 'OBSERVACOES', 'OBSERVAÇÃO', 'OBSERVACAO']],
+        ];
+        const foundNames: string[] = [];
+        for (const [labelName, aliases] of editorChecks) {
+          const blk = findEditorBlockByLabel(aliases, liveForm);
+          if (blk.textarea || blk.iframe) {
+            foundNames.push(labelName);
+          }
+        }
+        if (foundNames.length > 0) {
+          capturedEditors = foundNames;
+        }
+      }
+    } catch (err) {
+      console.warn('[Professor Sync] Aviso ao ler metadados do formulário:', err);
+    }
+  };
+
   for (const [wIdx, sampleDate] of sampleByWeekday.entries()) {
     const liveForm =
       document.querySelector<HTMLElement>('#formRegistroAula') ||
@@ -4389,6 +5089,11 @@ export async function scanIescolarCalendarDates(): Promise<IescolarCalendarScanR
         await new Promise(r => setTimeout(r, 200));
       }
       weekdayLessonsMap[wIdx] = Math.max(1, snap.count);
+
+      // Aproveita a data selecionada para ler BNCC, Metodologias e editores já renderizados pelo servidor
+      if (capturedBnccOptions.length === 0 || capturedMethodologyOptions.length === 0) {
+        await captureFormMetadataSnapshot();
+      }
     }
   }
 
@@ -4427,6 +5132,11 @@ export async function scanIescolarCalendarDates(): Promise<IescolarCalendarScanR
   const futureDates = dates.filter(d => d.isFuture);
   const pendingDates = dates.filter(d => !d.alreadyRegistered && !d.isFuture);
 
+  // 4. Garante leitura final de BNCC, Metodologias e editores presentes no formulário
+  if (capturedBnccOptions.length === 0 || capturedMethodologyOptions.length === 0 || capturedEditors.length === 0) {
+    await captureFormMetadataSnapshot();
+  }
+
   const result: IescolarCalendarScanResult = {
     success: dates.length > 0,
     diary,
@@ -4438,6 +5148,9 @@ export async function scanIescolarCalendarDates(): Promise<IescolarCalendarScanR
     futureDates,
     weekdayLessonsMap,
     weekdayLessonsSummary: weekdayLessonsSummary || undefined,
+    bnccOptions: capturedBnccOptions.length > 0 ? capturedBnccOptions : undefined,
+    methodologyOptions: capturedMethodologyOptions.length > 0 ? capturedMethodologyOptions : undefined,
+    detectedEditors: capturedEditors.length > 0 ? capturedEditors : undefined,
     error: dates.length === 0 ? 'Nenhuma data habilitada foi encontrada no calendário deste diário.' : undefined,
   };
 
@@ -4457,10 +5170,48 @@ export async function scanIescolarCalendarDates(): Promise<IescolarCalendarScanR
   return result;
 }
 
+const DEFAULT_IESCOLAR_METHODOLOGIES = [
+  'Aula expositiva e/ou dialogada',
+  'Atividades de fixação de aprendizagem',
+  'Atividades de verificação de aprendizagem',
+  'Oficinas sobre o conteúdo abordado na aula',
+  'Debates, considerando a participação do aluno',
+  'NOA - Novas Oportunidades de Aprendizagem (revisão)',
+  'Elaboração de material concreto sobre a temática abordada',
+  'Gincana e/ou Jogo lúdico e interativo',
+  'Práticas laboratoriais (Robótica, Matemática ou Ciências)',
+  'Pesquisa em laboratório ou dispositivos móveis',
+  'Utilização de plataforma digital',
+  'Utilização de recursos áudios visuais',
+  'Seminários sobre temáticas em estudo',
+  'Leitura de textos de gênero e temas diversos',
+];
+
+function formatPromptBnccSection(bnccOptions?: string[]): string {
+  if (!bnccOptions || bnccOptions.length === 0) {
+    return `\n- Catálogo de Habilidades BNCC no iEscolar: NENHUMA habilidade BNCC cadastrada neste diário no portal.\n  -> REGRA PARA ESTE DIÁRIO: NÃO invente códigos BNCC inexistentes. Deixe a coluna "Habilidades BNCC" VAZIA neste diário.`;
+  }
+  const compact = bnccOptions.length > 50;
+  const formatted = bnccOptions
+    .map(b => {
+      const clean = b.replace(/\s+/g, ' ').trim();
+      return `   - ${compact && clean.length > 155 ? `${clean.slice(0, 152)}...` : clean}`;
+    })
+    .join('\n');
+  return `\n- Catálogo REAL de Habilidades BNCC deste diário no iEscolar (${bnccOptions.length} opções — USE EXCLUSIVAMENTE códigos/habilidades desta lista, NÃO invente códigos fora dela):\n${formatted}`;
+}
+
+function formatPromptMethodologySection(methodologyOptions?: string[]): string {
+  if (methodologyOptions && methodologyOptions.length > 0) {
+    return `\n- Opções REAIS de "METODOLOGIAS" deste diário no iEscolar (USE EXATAMENTE estes nomes na coluna "Metodologia", podendo combinar 1 ou 2 separados por ";"):\n${methodologyOptions.map(m => `   - ${m}`).join('\n')}`;
+  }
+  return `\n- Opções padrão de "METODOLOGIAS" no iEscolar:\n${DEFAULT_IESCOLAR_METHODOLOGIES.map(m => `   - ${m}`).join('\n')}`;
+}
+
 /**
  * Monta um prompt unificado para ChatGPT ou Gemini gerar UMA ÚNICA planilha (.xlsx ou tabelas)
  * contendo 1 ou múltiplos diários capturados, respeitando a quantidade exata de aulas de cada dia
- * (ex: 2 aulas na quarta, 3 aulas na quinta).
+ * (ex: 2 aulas na quarta, 3 aulas na quinta), além das listas reais de BNCC e Metodologias do portal.
  */
 export function buildMultiDiaryIescolarAiPrompt(
   scans: IescolarCalendarScanResult[],
@@ -4472,6 +5223,8 @@ export function buildMultiDiaryIescolarAiPrompt(
 ): string {
   const targetAi = options?.targetAi || 'chatgpt';
   const isMulti = scans.length > 1;
+  const anyHasBncc = scans.some(s => s.bnccOptions && s.bnccOptions.length > 0);
+  const allLackBncc = scans.every(s => !s.bnccOptions || s.bnccOptions.length === 0);
 
   const diarySections = scans.map((scan, sIdx) => {
     const listToUse = options?.onlyPending && scan.pendingDates.length > 0
@@ -4487,13 +5240,19 @@ export function buildMultiDiaryIescolarAiPrompt(
       })
       .join('\n');
 
+    const bnccSection = formatPromptBnccSection(scan.bnccOptions);
+    const metSection = formatPromptMethodologySection(scan.methodologyOptions);
+    const editorsLine = scan.detectedEditors?.length
+      ? `\n- Campos de texto detectados no formulário deste diário: ${scan.detectedEditors.join(', ')}`
+      : '';
+
     return `=== DIÁRIO ${sIdx + 1}: ${scan.recommendedSheetName} ===
 - Nome EXATO da aba no Excel: "${scan.recommendedSheetName}"
 - Disciplina: ${scan.diary.disciplina || 'Informar disciplina'}
 - Série / Ciclo: ${scan.diary.serie || 'Informar série/ciclo'}
 - Turma: ${scan.diary.turma || 'Única'} | Turno: ${scan.diary.turno || 'Noite'} | Ano: ${scan.year}
 ${scan.weekdayLessonsSummary ? `- Carga semanal real detectada no iEscolar: ${scan.weekdayLessonsSummary}` : ''}
-- Total: ${listToUse.length} dia(s) letivo(s) · ${totalLessons} linha(s)/aula(s) nesta aba
+- Total: ${listToUse.length} dia(s) letivo(s) · ${totalLessons} linha(s)/aula(s) nesta aba${editorsLine}${bnccSection}${metSection}
 
 Datas Reais e Quantidade Exata de Aulas por Dia (USE EXATAMENTE ESTAS DATAS E QUANTIDADES):
 ${datesFormatted}`;
@@ -4508,8 +5267,14 @@ ${datesFormatted}`;
 2. Crie ${isMulti ? `uma aba separada para CADA diário acima` : `a aba`}, usando EXATAMENTE o nome informado em "Nome EXATO da aba no Excel" (a extensão vincula automaticamente cada aba ao diário aberto no iEscolar).
 3. NÃO pule nenhuma data da lista e NÃO invente datas fora da lista.`;
 
+  const bnccColumnInstruction = allLackBncc
+    ? `6. "Habilidades BNCC": deixe VAZIA nos diários acima que não possuem catálogo BNCC cadastrado no iEscolar (não invente códigos inexistentes).`
+    : anyHasBncc
+      ? `6. "Habilidades BNCC": nos diários com catálogo BNCC listado acima, informe 1 ou 2 códigos EXATOS presentes na lista daquele diário (ex: EF06CO07 ou EF06MA01), coerentes com o tema da aula — NUNCA invente códigos fora da lista; nos diários marcados com "NENHUMA habilidade BNCC cadastrada", deixe a célula vazia.`
+      : `6. "Habilidades BNCC": código(s) BNCC oficiais compatíveis quando aplicável (ou vazio se o diário não usar BNCC).`;
+
   return `Aja como um especialista pedagógico da Rede Municipal de Ensino de Marizópolis (PB).
-Preciso do planejamento de aulas completo para o sistema **iEscolar Online**, usando **EXCLUSIVAMENTE** as datas reais e a quantidade exata de aulas por dia extraídas do meu calendário oficial no portal.
+Preciso do planejamento de aulas completo para o sistema **iEscolar Online**, usando **EXCLUSIVAMENTE** as datas reais, a quantidade exata de aulas por dia, as metodologias reais e o catálogo oficial de Habilidades BNCC extraídos de cada diário no portal.
 
 ${diarySections}
 
@@ -4521,24 +5286,10 @@ Estrutura Obrigatória de Cada Aba (7 colunas nesta ordem exata):
 1. "Aula": numeração sequencial (1, 2, 3...)
 2. "Data": exatamente no formato DD/MM/AAAA conforme a lista acima
 3. "Conteúdo (Objeto de Conhecimento)": progressão pedagógica clara, realista e coerente com a disciplina e o ciclo, sem repetir textos idênticos
-4. "Metodologia": utilize preferencialmente combinações das opções oficiais do iEscolar para marcação automática:
-   - Aula expositiva e/ou dialogada
-   - Atividades de fixação de aprendizagem
-   - Atividades de verificação de aprendizagem
-   - Oficinas sobre o conteúdo abordado na aula
-   - Debates, considerando a participação do aluno
-   - NOA - Novas Oportunidades de Aprendizagem (revisão)
-   - Elaboração de material concreto sobre a temática abordada
-   - Gincana e/ou Jogo lúdico e interativo
-   - Práticas laboratoriais (Robótica, Matemática ou Ciências)
-   - Pesquisa em laboratório ou dispositivos móveis
-   - Utilização de plataforma digital
-   - Utilização de recursos áudios visuais
-   - Seminários sobre temáticas em estudo
-   - Leitura de textos de gênero e temas diversos
-5. "Recursos Didáticos": materiais usados em sala (ex: Quadro branco, marcador, atividade impressa, projetor, calculadora, etc.)
-6. "Habilidades BNCC": código(s) BNCC correspondentes quando aplicável (ou vazio se não se aplicar)
-7. "Observações": marcos como início de bimestre, revisão ou avaliação
+4. "Metodologia": utilize EXCLUSIVAMENTE combinações exatas das opções oficiais listadas no respectivo diário acima (separadas por ";" quando houver mais de uma), para que a extensão marque exatamente os checkboxes corretos no iEscolar
+5. "Recursos Didáticos": materiais concretos usados em sala (ex: Quadro branco, marcador, atividade impressa, projetor, calculadora, etc.) — nunca deixe vazio
+${bnccColumnInstruction}
+7. "Observações": marcos como início de bimestre, revisão, atividade avaliativa ou acompanhamento da turma — nunca deixe vazio
 
 ${outputInstruction}`;
 }
@@ -4578,8 +5329,14 @@ export function buildIescolarAiPrompt(
 2. Nomeie a aba EXATAMENTE como: "${scan.recommendedSheetName}" (para vínculo automático com o diário no iEscolar).
 3. NÃO pule nenhuma data da lista e NÃO invente datas fora da lista.`;
 
+  const bnccSection = formatPromptBnccSection(scan.bnccOptions);
+  const metSection = formatPromptMethodologySection(scan.methodologyOptions);
+  const bnccRule = scan.bnccOptions && scan.bnccOptions.length > 0
+    ? `6. "Habilidades BNCC": utilize EXCLUSIVAMENTE 1 ou 2 códigos exatos da lista real deste diário acima (NÃO invente códigos que não estejam na lista).`
+    : `6. "Habilidades BNCC": deixe VAZIA, pois este diário não possui catálogo BNCC cadastrado no portal.`;
+
   return `Aja como um especialista pedagógico da Rede Municipal de Ensino de Marizópolis (PB).
-Preciso do planejamento de aulas completo para o sistema **iEscolar Online**, usando **EXCLUSIVAMENTE** as datas reais extraídas do meu calendário oficial no portal.
+Preciso do planejamento de aulas completo para o sistema **iEscolar Online**, usando **EXCLUSIVAMENTE** as datas reais, metodologias e catálogo BNCC extraídos do meu diário oficial no portal.
 
 Dados do Diário:
 - Disciplina: ${scan.diary.disciplina || 'Informar disciplina'}
@@ -4588,7 +5345,7 @@ Dados do Diário:
 - Turno: ${scan.diary.turno || 'Noite'}
 - Ano Letivo: ${scan.year}
 - Nome exato da aba no Excel: ${scan.recommendedSheetName}
-- Total de datas reais do calendário: ${listToUse.length} dia(s) (${listToUse.length * perDay} aula(s) no total)
+- Total de datas reais do calendário: ${listToUse.length} dia(s) (${listToUse.length * perDay} aula(s) no total)${bnccSection}${metSection}
 
 Datas Reais do Calendário Oficial do iEscolar (USE EXATAMENTE ESTAS DATAS):
 ${datesFormatted}
@@ -4597,24 +5354,10 @@ Regras de Estrutura Obrigatória (7 colunas nesta ordem exata):
 1. "Aula": numeração sequencial (1, 2, 3...)
 2. "Data": exatamente no formato DD/MM/AAAA conforme a lista acima
 3. "Conteúdo (Objeto de Conhecimento)": progressão pedagógica clara, realista e coerente com a disciplina e o ciclo, sem repetir textos idênticos
-4. "Metodologia": utilize preferencialmente combinações das opções oficiais do iEscolar para marcação automática:
-   - Aula expositiva e/ou dialogada
-   - Atividades de fixação de aprendizagem
-   - Atividades de verificação de aprendizagem
-   - Oficinas sobre o conteúdo abordado na aula
-   - Debates, considerando a participação do aluno
-   - NOA - Novas Oportunidades de Aprendizagem (revisão)
-   - Elaboração de material concreto sobre a temática abordada
-   - Gincana e/ou Jogo lúdico e interativo
-   - Práticas laboratoriais (Robótica, Matemática ou Ciências)
-   - Pesquisa em laboratório ou dispositivos móveis
-   - Utilização de plataforma digital
-   - Utilização de recursos áudios visuais
-   - Seminários sobre temáticas em estudo
-   - Leitura de textos de gênero e temas diversos
-5. "Recursos Didáticos": materiais usados em sala (ex: Quadro branco, marcador, atividade impressa, projetor, calculadora, etc.)
-6. "Habilidades BNCC": código(s) BNCC correspondentes quando aplicável (ou vazio se não se aplicar)
-7. "Observações": marcos como início de bimestre, revisão ou avaliação
+4. "Metodologia": utilize EXCLUSIVAMENTE combinações exatas das opções oficiais listadas acima (separadas por ";" quando houver mais de uma)
+5. "Recursos Didáticos": materiais usados em sala (ex: Quadro branco, marcador, atividade impressa, projetor, calculadora, etc.) — nunca deixe vazio
+${bnccRule}
+7. "Observações": marcos como início de bimestre, revisão, atividade avaliativa ou acompanhamento da turma — nunca deixe vazio
 
 Regra de Quantidade de Aulas por Dia:
 ${geminadaRule}

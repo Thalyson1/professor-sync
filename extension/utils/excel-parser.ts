@@ -53,7 +53,7 @@ export function formatParsedDate(raw: any): string | undefined {
 
   // 3. Formato ISO: YYYY-MM-DD ou YYYY-MM-DDTHH:mm:ss
   const isoMatch = str.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
-  if (isoMatch) {
+  if (isoMatch && isoMatch[1] && isoMatch[2] && isoMatch[3]) {
     const dd = isoMatch[3].padStart(2, '0');
     const mm = isoMatch[2].padStart(2, '0');
     const yyyy = isoMatch[1];
@@ -62,7 +62,7 @@ export function formatParsedDate(raw: any): string | undefined {
 
   // 4. Formato brasileiro: DD/MM/YYYY ou DD-MM-YYYY ou DD/MM/YY
   const brMatch = str.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2,4})/);
-  if (brMatch) {
+  if (brMatch && brMatch[1] && brMatch[2] && brMatch[3]) {
     let d = parseInt(brMatch[1], 10);
     let m = parseInt(brMatch[2], 10);
     let yyyy = brMatch[3];
@@ -83,7 +83,7 @@ export function formatParsedDate(raw: any): string | undefined {
 
   // 5. Formato curto: DD/MM (assume 2026)
   const shortMatch = str.match(/^(\d{1,2})[-/.](\d{1,2})$/);
-  if (shortMatch) {
+  if (shortMatch && shortMatch[1] && shortMatch[2]) {
     const dd = shortMatch[1].padStart(2, '0');
     const mm = shortMatch[2].padStart(2, '0');
     return `${dd}/${mm}/2026`;
@@ -114,6 +114,7 @@ export function parseXLSXBuffer(arrayBuffer: ArrayBuffer): ParsedWorkbookSheet[]
 
     for (const sheetName of workbook.SheetNames) {
       const sheet = workbook.Sheets[sheetName];
+      if (!sheet) continue;
       const rawRows = XLSX.utils.sheet_to_json<any[]>(sheet, {
         header: 1,
         raw: false,
@@ -155,6 +156,7 @@ export function parseXLSXBuffer(arrayBuffer: ArrayBuffer): ParsedWorkbookSheet[]
       }
 
       const header = rawRows[headerIdx];
+      if (!Array.isArray(header)) continue;
       let dateIdx = -1;
       let topicRealIdx = -1;
       let topicPrevIdx = -1;
@@ -330,14 +332,16 @@ export function parseCSVorTableText(rawText: string): ParsedLessonRow[] {
   let recursosIdx = -1;
 
   for (let i = 0; i < Math.min(lines.length, 15); i++) {
-    const lineLower = lines[i].toLowerCase();
+    const rawLine = lines[i];
+    if (!rawLine) continue;
+    const lineLower = rawLine.toLowerCase();
     if (
       (lineLower.includes('objeto') || lineLower.includes('conteúdo') || lineLower.includes('conteudo') || lineLower.includes('tema') || lineLower.includes('assunto')) &&
       !lineLower.includes('rascunho')
     ) {
       headerLineIdx = i;
-      const delimiter = lines[i].includes('\t') ? '\t' : lines[i].includes(';') ? ';' : ',';
-      const cols = lines[i].split(delimiter).map(c => c.replace(/^["']|["']$/g, '').toLowerCase().trim());
+      const delimiter = rawLine.includes('\t') ? '\t' : rawLine.includes(';') ? ';' : ',';
+      const cols = rawLine.split(delimiter).map(c => c.replace(/^["']|["']$/g, '').toLowerCase().trim());
 
       cols.forEach((col, idx) => {
         if (col.includes('data') || col === 'dia' || col.startsWith('dia ') || col.includes('dt_')) dateIdx = idx;
@@ -366,6 +370,7 @@ export function parseCSVorTableText(rawText: string): ParsedLessonRow[] {
 
   for (let i = startIndex; i < lines.length; i++) {
     const line = lines[i];
+    if (!line) continue;
     const delimiter = line.includes('\t') ? '\t' : line.includes(';') ? ';' : ',';
     const cells = line.split(delimiter).map(c => c.replace(/^["']|["']$/g, '').trim());
 

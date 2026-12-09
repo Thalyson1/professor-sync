@@ -518,7 +518,7 @@ function findMatchingSheet(
   });
 
   const candidates = lessonSheets.length > 0 ? lessonSheets : savedSheets;
-  if (candidates.length === 1) return candidates[0];
+  if (candidates.length === 1) return candidates[0] ?? null;
 
   // Ordena os candidatos pela maior pontuação
   const scored = candidates
@@ -528,8 +528,9 @@ function findMatchingSheet(
   console.log('[ProfessorSync] Score de casamento de abas:', scored.map(s => `${s.sheet.sheetName}: ${s.score}`));
 
   // Se o melhor candidato tiver pontuação positiva, retorna ele
-  if (scored.length > 0 && scored[0].score > 0) {
-    return scored[0].sheet;
+  const topCandidate = scored[0];
+  if (topCandidate && topCandidate.score > 0) {
+    return topCandidate.sheet;
   }
 
   // Fallback seguro: retorna o primeiro candidato com aulas
@@ -542,7 +543,7 @@ function parseSiageDateStr(dateStr: string): Date | null {
 
   // 1. Formato ISO: YYYY-MM-DD
   const isoMatch = str.match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
-  if (isoMatch) {
+  if (isoMatch && isoMatch[1] && isoMatch[2] && isoMatch[3]) {
     const y = parseInt(isoMatch[1], 10);
     const m = parseInt(isoMatch[2], 10) - 1;
     const d = parseInt(isoMatch[3], 10);
@@ -551,7 +552,7 @@ function parseSiageDateStr(dateStr: string): Date | null {
 
   // 2. Formato PT-BR: DD/MM/YYYY
   const brMatch = str.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{4})/);
-  if (brMatch) {
+  if (brMatch && brMatch[1] && brMatch[2] && brMatch[3]) {
     let d = parseInt(brMatch[1], 10);
     let m = parseInt(brMatch[2], 10) - 1;
     const y = parseInt(brMatch[3], 10);
@@ -568,7 +569,7 @@ function parseSiageDateStr(dateStr: string): Date | null {
 
   // 3. Formato PT-BR curto: DD/MM/YY
   const shortYearMatch = str.match(/^(\d{1,2})[-/.](\d{1,2})[-/.](\d{2})/);
-  if (shortYearMatch) {
+  if (shortYearMatch && shortYearMatch[1] && shortYearMatch[2] && shortYearMatch[3]) {
     let d = parseInt(shortYearMatch[1], 10);
     let m = parseInt(shortYearMatch[2], 10) - 1;
     const y = 2000 + parseInt(shortYearMatch[3], 10);
@@ -577,7 +578,7 @@ function parseSiageDateStr(dateStr: string): Date | null {
 
   // 4. Formato sem ano: DD/MM (assume 2026)
   const noYearMatch = str.match(/^(\d{1,2})[-/.](\d{1,2})$/);
-  if (noYearMatch) {
+  if (noYearMatch && noYearMatch[1] && noYearMatch[2]) {
     const d = parseInt(noYearMatch[1], 10);
     const m = parseInt(noYearMatch[2], 10) - 1;
     return new Date(2026, m, d);
@@ -645,8 +646,10 @@ async function batchRegisterPendingLessonsViaApi(
           targetLessons = matchedSheet.lessons;
           showToast(`📚 Turma ${classInfo.label} casada com a aba "${matchedSheet.sheetName}" (${matchedSheet.lessons.length} aulas)!`, 'info');
         } else {
-          matchedSheet = savedSheets[0];
-          targetLessons = matchedSheet.lessons;
+          matchedSheet = savedSheets[0] ?? null;
+          if (matchedSheet) {
+            targetLessons = matchedSheet.lessons;
+          }
         }
       } else if (planList.length > 0) {
         targetLessons = planList;
@@ -1260,6 +1263,15 @@ async function submitSiageForm(): Promise<boolean> {
   return false;
 }
 
+function getSiageFormDateInput(): HTMLInputElement | null {
+  const candidates = Array.from(
+    document.querySelectorAll<HTMLInputElement>(
+      'input[matinput][formcontrolname*="data" i], input[formcontrolname*="data" i], input[type="date"], input[placeholder*="data" i]'
+    )
+  ).filter(input => input.offsetParent !== null && !input.disabled && !input.readOnly);
+  return candidates[0] ?? null;
+}
+
 /**
  * Injeta textos de formulário especificamente na tela "Registro de Aula" do SIAGE
  */
@@ -1336,8 +1348,8 @@ async function fillSiageForm(data: { date?: string; topic: string; methodology?:
     }
   });
 
-  if (!objetoField && textareas.length > 0) objetoField = textareas[0];
-  if (!obsField && textareas.length > 1) obsField = textareas[1];
+  if (!objetoField && textareas.length > 0) objetoField = textareas[0] ?? null;
+  if (!obsField && textareas.length > 1) obsField = textareas[1] ?? null;
 
   if (objetoField && data.topic) {
     injectValueToElement(objetoField, data.topic);
@@ -1868,7 +1880,7 @@ async function showInPageAttendanceModal() {
     });
 
     if (callMode === 'single' && !filtered.includes(selectedDate) && filtered.length > 0) {
-      selectedDate = filtered[0];
+      selectedDate = filtered[0] ?? selectedDate;
     }
 
     const absencesCount = students.filter(s => !s.present).length;
@@ -2375,6 +2387,7 @@ async function showInPageAttendanceModal() {
 
       for (let i = 0; i < batchSelectedDates.length; i++) {
         const d = batchSelectedDates[i];
+        if (!d) continue;
         if (footer) {
           footer.innerHTML = `<span style="font-size: 12px; color: #38bdf8;">⏳ [${i + 1}/${batchSelectedDates.length}] Gravando data ${formatLessonDateWithWeekday(d)}...</span>`;
         }
@@ -2427,12 +2440,13 @@ function setupPasswordModalAutofill() {
       try {
         chrome.storage.local.get(['siagePassword'], (result) => {
           const savedPass = result.siagePassword;
-          if (savedPass && passwordInputs[0] && !passwordInputs[0].value) {
-            injectValueToElement(passwordInputs[0], savedPass);
+          const firstPasswordInput = passwordInputs[0];
+          if (savedPass && firstPasswordInput && !firstPasswordInput.value) {
+            injectValueToElement(firstPasswordInput, savedPass);
             showToast('🔑 Senha de confirmação preenchida automaticamente!', 'info');
 
             setTimeout(() => {
-              const modal = passwordInputs[0].closest(
+              const modal = firstPasswordInput.closest(
                 '.mat-dialog-container, .cdk-overlay-pane, .modal, div[role="dialog"], mat-dialog-container'
               );
               if (modal) {
