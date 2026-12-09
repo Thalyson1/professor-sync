@@ -12,7 +12,7 @@ export default defineConfig({
   }),
   manifest: {
     name: 'Professor Sync — SIAGE & iEscolar',
-    version: '1.1.0',
+    version: '1.1.1',
     description: 'Central de planejamento, registro de aulas, frequência rápida e assistente de IA para professores do SIAGE PB e iEscolar Online.',
     permissions: ['storage', 'activeTab'],
     host_permissions: [

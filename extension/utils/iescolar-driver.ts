@@ -1047,9 +1047,7 @@ export async function waitForConteudoEditorReady(timeoutMs = 5000): Promise<Cont
   const startTime = Date.now();
   while (Date.now() - startTime < timeoutMs) {
     if (typeof document !== 'undefined') {
-      const isAjaxLoading = document.querySelector(
-        '.ui-loading, #ajaxStatus[style*="display: block"], .ui-blockui:not([style*="display: none"])'
-      );
+      const isAjaxLoading = isPrimeFacesLoadingVisible();
       if (!isAjaxLoading) {
         const elements = findConteudoEditorElements();
         // Aguarda preferencialmente o iframe do CKEditor terminar de montar (não retorna cedo só com o textarea)
@@ -1123,7 +1121,9 @@ export async function setEditorValueByElements(
       if (doc && doc.body) {
         doc.body.innerHTML = formattedHtml;
         doc.body.dispatchEvent(new Event('input', { bubbles: true }));
+        doc.body.dispatchEvent(new Event('keyup', { bubbles: true }));
         doc.body.dispatchEvent(new Event('change', { bubbles: true }));
+        doc.body.dispatchEvent(new Event('blur', { bubbles: true }));
       }
     } catch (e) {
       console.warn('[Professor Sync] Acesso ao iframe do CKEditor:', e);
@@ -1634,11 +1634,37 @@ export function findSelectCheckboxMenuByLabel(
     }
   }
 
-  // Fallback por pistas de ID (ex: checkExperienceValues, metodologia)
+  // Estratégia 2: busca reversa a partir de cada .ui-selectcheckboxmenu no formulário
+  // (garante localizar mesmo quando o label e o menu estão em divs irmãos ou sob IDs dinâmicos como j_idt151:0:j_idt157)
+  const allMenus = Array.from(
+    primaryRoot.querySelectorAll<HTMLElement>('div.ui-selectcheckboxmenu, .ui-selectcheckboxmenu')
+  );
+  for (const menu of allMenus) {
+    let anc: HTMLElement | null = menu.parentElement;
+    let d = 0;
+    while (anc && d < 3 && anc !== primaryRoot) {
+      const siblingMenus = anc.querySelectorAll('div.ui-selectcheckboxmenu, .ui-selectcheckboxmenu');
+      if (siblingMenus.length > 1) break;
+      const nearbyLabels = Array.from(
+        anc.querySelectorAll<HTMLElement>('label, div.ui-outputlabel, span.ui-outputlabel, strong, b')
+      );
+      for (const lbl of nearbyLabels) {
+        if (typeof menu.contains === 'function' && menu.contains(lbl)) continue;
+        const norm = normalizeText(lbl.textContent || '');
+        if (!norm) continue;
+        for (const t of targetNormSet) {
+          if (norm === t || (norm.startsWith(t) && norm.length <= t.length + 20)) {
+            return { label: lbl, menu, menuId: menu.id || null };
+          }
+        }
+      }
+      anc = anc.parentElement;
+      d++;
+    }
+  }
+
+  // Fallback por pistas de ID (ex: checkExperienceValues, metodologia, :0:j_idt)
   if (fallbackIdHints && fallbackIdHints.length > 0) {
-    const allMenus = Array.from(
-      primaryRoot.querySelectorAll<HTMLElement>('div.ui-selectcheckboxmenu, .ui-selectcheckboxmenu')
-    );
     for (const hint of fallbackIdHints) {
       const hLower = hint.toLowerCase();
       const matched = allMenus.find(m => (m.id || '').toLowerCase().includes(hLower));
@@ -1873,7 +1899,8 @@ export async function applySelectCheckboxMenuSelections(
       .map(it => it.labelText);
 
     await closeMenuPanel(panel, trigger);
-    await waitForPrimeFacesAjaxIdle(1200);
+    await new Promise(r => setTimeout(r, 150));
+    await waitForPrimeFacesAjaxIdle(1800);
 
     lastResult = {
       foundPanel: true,
@@ -1893,26 +1920,191 @@ export async function applySelectCheckboxMenuSelections(
   return lastResult;
 }
 
+function isPrimeFacesLoadingVisible(): boolean {
+  if (typeof document === 'undefined') return false;
+
+  const loadingCandidates = Array.from(
+    document.querySelectorAll<HTMLElement>(
+      '.modal-loading, [class*="modal-loading"], .ui-loading, #ajaxStatus, #statusDialog, .ui-blockui, .blockUI, .blockOverlay, #loading, .loading, #divLoading, [id*="loading"], [id*="Loading"], [id*="statusDialog"]'
+    )
+  );
+
+  const isVisibleElement = (el: HTMLElement): boolean => {
+    if (el.id && el.id.startsWith('ps-iescolar')) return false;
+    const inlineStyle = (el.getAttribute('style') || '').toLowerCase().replace(/\s+/g, '');
+    if (inlineStyle.includes('display:none') || inlineStyle.includes('visibility:hidden')) {
+      return false;
+    }
+    const st = typeof window !== 'undefined' && typeof window.getComputedStyle === 'function'
+      ? window.getComputedStyle(el)
+      : null;
+    if (st && (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') === 0)) {
+      return false;
+    }
+    if (typeof el.getBoundingClientRect === 'function') {
+      const rect = el.getBoundingClientRect();
+      if (rect.width === 0 && rect.height === 0) return false;
+    }
+    return Boolean(el.offsetParent) || (st?.position === 'fixed' && st?.display !== 'none');
+  };
+
+  if (loadingCandidates.some(isVisibleElement)) {
+    return true;
+  }
+
+  // Detecta também modais de status PrimeFaces (ex: p:dialog "Carregando..." / "Aguarde...")
+  const dialogs = Array.from(document.querySelectorAll<HTMLElement>('.ui-dialog'));
+  for (const dlg of dialogs) {
+    if (!isVisibleElement(dlg)) continue;
+    const norm = normalizeText(dlg.textContent || '');
+    if (norm.includes('carregando') || norm.includes('aguarde') || norm.includes('processando')) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 async function waitForPrimeFacesAjaxIdle(timeoutMs = 2500): Promise<void> {
   if (typeof document === 'undefined') return;
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
-    const loadingCandidates = Array.from(
-      document.querySelectorAll<HTMLElement>(
-        '.ui-loading, #ajaxStatus[style*="display: block"], .ui-blockui:not([style*="display: none"]), #loading, .loading, #divLoading, [id*="loading"]'
-      )
-    );
-    const isBusy = loadingCandidates.some(el => {
-      if (el.id.startsWith('ps-iescolar')) return false;
-      const st = typeof window !== 'undefined' && window.getComputedStyle ? window.getComputedStyle(el) : null;
-      if (st && (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') === 0)) {
-        return false;
-      }
-      return Boolean(el.offsetParent) || (st?.position === 'fixed' && st?.display !== 'none');
-    });
-    if (!isBusy) return;
+    if (!isPrimeFacesLoadingVisible()) return;
     await new Promise(r => setTimeout(r, 150));
   }
+}
+
+function readCheckAulasDomSummary(): { tokenCount: number; inputCount: number; count: number; signature: string } {
+  if (typeof document === 'undefined') {
+    return { tokenCount: 0, inputCount: 0, count: 0, signature: '' };
+  }
+
+  const tokens = Array.from(
+    document.querySelectorAll<HTMLElement>(
+      '[id*="checkAulas"] .ui-selectcheckboxmenu-token, [id*="checkDisciplinas"] .ui-selectcheckboxmenu-token'
+    )
+  );
+  if (tokens.length > 0) {
+    const sig = tokens.map(t => (t.textContent || '').replace(/\s+/g, ' ').trim()).join('|');
+    return { tokenCount: tokens.length, inputCount: 0, count: tokens.length, signature: sig };
+  }
+
+  const inputs = Array.from(
+    document.querySelectorAll<HTMLInputElement>('input[id*="checkAulas:"], input[id*="checkDisciplinas:"]')
+  ).filter(inp => !inp.id.endsWith('_focus'));
+  if (inputs.length > 0) {
+    const sig = inputs
+      .map(inp => {
+        const lbl = findLabelForCheckbox(inp, document);
+        return `${inp.id}:${isPrimeFacesCheckboxChecked(inp) ? '1' : '0'}:${(lbl?.textContent || '').trim()}`;
+      })
+      .join('|');
+    return { tokenCount: 0, inputCount: inputs.length, count: inputs.length, signature: sig };
+  }
+
+  return { tokenCount: 0, inputCount: 0, count: 0, signature: '' };
+}
+
+/**
+ * Aguarda uma atualização AJAX do PrimeFaces concluir de fato após clicar numa data
+ * do calendário ou alterar "* Aula(s):", observando desconexão/mutação de nós em
+ * #formRegistroAula, indicador de carregamento e montagem do iframe do CKEditor.
+ * Evita preencher o formulário antigo antes de o servidor devolver o novo HTML.
+ */
+async function waitForFormDomSettleAfterAction(options: {
+  oldForm: HTMLElement | null;
+  oldConteudoTa: HTMLTextAreaElement | null;
+  oldConteudoIframe: HTMLIFrameElement | null;
+  oldCheckAulasSig: string;
+  expectChange: boolean;
+  timeoutMs?: number;
+}): Promise<void> {
+  if (typeof document === 'undefined') return;
+  const timeoutMs = options.timeoutMs ?? 5500;
+
+  if (typeof MutationObserver === 'undefined' || !document.body) {
+    await new Promise(r => setTimeout(r, options.expectChange ? 300 : 120));
+    await waitForPrimeFacesAjaxIdle(1500);
+    return;
+  }
+
+  let sawDomChange = false;
+  let sawLoading = false;
+  let lastMutationAt = 0;
+  let lastBusyAt = 0;
+
+  const isExtensionNode = (node: Node | null): boolean => {
+    if (!node || node.nodeType !== 1) return false;
+    const el = node as HTMLElement;
+    return Boolean(el.id?.startsWith('ps-iescolar') || el.closest?.('[id^="ps-iescolar"]'));
+  };
+
+  const observer = new MutationObserver(mutations => {
+    for (const m of mutations) {
+      const targetEl = m.target.nodeType === 1 ? (m.target as HTMLElement) : m.target.parentElement;
+      if (isExtensionNode(targetEl)) continue;
+
+      const inRelevantArea = Boolean(
+        targetEl?.closest?.('#formRegistroAula, form[id*="RegistroAula"], .ui-selectcheckboxmenu, .ui-selectcheckboxmenu-panel') ||
+        Array.from(m.addedNodes).some(
+          n => !isExtensionNode(n) && n.nodeType === 1 && Boolean((n as HTMLElement).querySelector?.('#formRegistroAula, textarea, iframe.cke_wysiwyg_frame, [id*="checkAulas"]') || (n as HTMLElement).id === 'formRegistroAula')
+        )
+      );
+      if (inRelevantArea) {
+        sawDomChange = true;
+        lastMutationAt = Date.now();
+      }
+    }
+  });
+
+  try {
+    observer.observe(document.body, { childList: true, subtree: true });
+    const start = Date.now();
+
+    while (Date.now() - start < timeoutMs) {
+      await new Promise(r => setTimeout(r, 120));
+      const now = Date.now();
+      const elapsed = now - start;
+
+      const busy = isPrimeFacesLoadingVisible();
+      if (busy) {
+        sawLoading = true;
+        lastBusyAt = now;
+        continue;
+      }
+
+      const disconnected = Boolean(
+        (options.oldForm && !options.oldForm.isConnected) ||
+        (options.oldConteudoTa && !options.oldConteudoTa.isConnected) ||
+        (options.oldConteudoIframe && !options.oldConteudoIframe.isConnected)
+      );
+      const sigChanged = readCheckAulasDomSummary().signature !== options.oldCheckAulasSig;
+
+      if (disconnected || sigChanged) {
+        if (!sawDomChange) {
+          sawDomChange = true;
+          lastMutationAt = now;
+        }
+      }
+
+      if (sawDomChange || sawLoading) {
+        const lastActivity = Math.max(lastMutationAt, lastBusyAt, start);
+        if (now - lastActivity >= 480) {
+          break;
+        }
+      } else {
+        // Nenhum AJAX detectado ainda: dá margem suficiente para requisições lentas começarem
+        const quietCutoff = options.expectChange ? 1800 : 650;
+        if (elapsed >= quietCutoff) {
+          break;
+        }
+      }
+    }
+  } finally {
+    observer.disconnect();
+  }
+
+  await waitForPrimeFacesAjaxIdle(2000);
 }
 
 export interface IescolarScannedDate {
@@ -2136,6 +2328,7 @@ async function selectIescolarCalendarDate(
 
   let cal = getCalendar();
   if (cal) {
+    let navigatedMonth = false;
     // Navega mês/ano até alcançar o mês desejado
     for (let step = 0; step < 18; step++) {
       cal = getCalendar();
@@ -2153,6 +2346,7 @@ async function selectIescolarCalendarDate(
 
       if (!navBtn || navBtn.classList.contains('ui-state-disabled') || navBtn.classList.contains('p-disabled')) break;
       const beforeKey = `${cur.year}-${cur.month}`;
+      navigatedMonth = true;
       navBtn.click();
       await new Promise(r => setTimeout(r, 350));
       await waitForPrimeFacesAjaxIdle(1500);
@@ -2182,9 +2376,24 @@ async function selectIescolarCalendarDate(
           };
         }
 
+        const isAlreadyActive =
+          !navigatedMonth &&
+          (cell.classList.contains('ui-datepicker-current-day') ||
+            Boolean(clickable?.classList.contains('ui-state-active')));
+
+        const beforeConteudo = findConteudoEditorElements(form);
+        const beforeCheckAulas = readCheckAulasDomSummary();
+
         (clickable || cell).click();
-        await new Promise(r => setTimeout(r, 800));
-        await waitForPrimeFacesAjaxIdle(2500);
+        await waitForFormDomSettleAfterAction({
+          oldForm: form,
+          oldConteudoTa: beforeConteudo.textarea,
+          oldConteudoIframe: beforeConteudo.iframe,
+          oldCheckAulasSig: beforeCheckAulas.signature,
+          expectChange: !isAlreadyActive,
+          timeoutMs: isAlreadyActive ? 1800 : 12000,
+        });
+        await waitForPrimeFacesAjaxIdle(6000);
         return { ok: true };
       }
     }
@@ -2209,37 +2418,234 @@ async function selectIescolarCalendarDate(
 
 /**
  * Marca as caixas reais de "* Aula(s):" (formRegistroAula:checkAulas) disponíveis para a data selecionada.
- * Observação importante: quando o dia tem apenas 1 aula no horário, o iEscolar já vem com essa aula
- * pré-marcada e travada (ui-state-disabled), o que significa PRONTA para salvar (e não já registrada).
+ * Suporta tanto:
+ * 1) PrimeFaces <p:selectCheckboxMenu multiple="true"> (chips .ui-selectcheckboxmenu-token dentro do form
+ *    e painel #formRegistroAula:checkAulas_panel montado no document.body — padrão em dias com 2 ou 3 aulas);
+ * 2) Checkboxes inline (input[id*="checkAulas:"]) no form ou no document.
+ * Observação importante: quando o dia já vem com todas as aulas pré-marcadas (inclusive travadas com
+ * ui-state-disabled), preserva a seleção sem disparar AJAX desnecessário.
  */
-async function selectIescolarCheckAulas(
+export async function selectIescolarCheckAulas(
   form: HTMLElement,
   targetQuantity: number
-): Promise<{ foundControl: boolean; total: number; enabled: number; alreadyChecked: number; selected: number }> {
-  const aulaInputs = Array.from(
-    form.querySelectorAll<HTMLInputElement>('input[id*="checkAulas:"]')
+): Promise<{
+  foundControl: boolean;
+  total: number;
+  enabled: number;
+  alreadyChecked: number;
+  selected: number;
+  changed?: boolean;
+}> {
+  const safeTarget = Math.max(1, targetQuantity || 1);
+
+  const checkAulasMenu =
+    form.querySelector<HTMLElement>('.ui-selectcheckboxmenu[id*="checkAulas"], .ui-selectcheckboxmenu[id*="checkDisciplinas"]') ||
+    (typeof document !== 'undefined'
+      ? document.querySelector<HTMLElement>('.ui-selectcheckboxmenu[id*="checkAulas"], .ui-selectcheckboxmenu[id*="checkDisciplinas"]')
+      : null) ||
+    findSelectCheckboxMenuByLabel(['* AULA(S)', 'AULA(S)', 'AULAS'], form, ['checkAulas', 'checkDisciplinas']).menu;
+
+  const readVisibleTokens = (scope: ParentNode | null): HTMLElement[] => {
+    if (!scope) return [];
+    const tokens = Array.from(scope.querySelectorAll<HTMLElement>('.ui-selectcheckboxmenu-token'));
+    if (tokens.length > 0) return tokens;
+    return Array.from(
+      scope.querySelectorAll<HTMLElement>(
+        '[id*="checkAulas"] .ui-selectcheckboxmenu-token, [id*="checkDisciplinas"] .ui-selectcheckboxmenu-token'
+      )
+    );
+  };
+
+  const visibleTokens = readVisibleTokens(checkAulasMenu || form);
+  const visibleTokenCount = visibleTokens.length;
+
+  // Caminho 1: PrimeFaces <p:selectCheckboxMenu multiple="true"> (com chips e painel no document.body)
+  if (checkAulasMenu) {
+    // Se os chips pré-selecionados já atingem (ou superam) a quantidade prevista da planilha, não mexe no menu
+    if (visibleTokenCount >= safeTarget && visibleTokenCount > 0) {
+      return {
+        foundControl: true,
+        total: visibleTokenCount,
+        enabled: 0,
+        alreadyChecked: visibleTokenCount,
+        selected: visibleTokenCount,
+        changed: false,
+      };
+    }
+
+    // Abre o painel do checkAulas para conferir e marcar eventuais aulas adicionais disponíveis (ex: 2ª aula)
+    const visibleBefore = new Set(
+      typeof document !== 'undefined'
+        ? Array.from(document.querySelectorAll<HTMLElement>('.ui-selectcheckboxmenu-panel')).filter(isPanelElementVisible)
+        : []
+    );
+
+    let panel = findCheckboxMenuPanel(checkAulasMenu);
+    const trigger = checkAulasMenu.querySelector<HTMLElement>('.ui-selectcheckboxmenu-trigger') || checkAulasMenu;
+    let openedHere = false;
+
+    if (!panel || !isPanelElementVisible(panel)) {
+      trigger.click();
+      openedHere = true;
+      const deadline = Date.now() + 900;
+      while (Date.now() < deadline) {
+        await new Promise(r => setTimeout(r, 120));
+        panel = findCheckboxMenuPanel(checkAulasMenu, visibleBefore);
+        if (panel && extractSelectCheckboxMenuItems(panel).length > 0 && isPanelElementVisible(panel)) {
+          break;
+        }
+      }
+      await waitForPrimeFacesAjaxIdle(800);
+      if (!panel) {
+        panel = findCheckboxMenuPanel(checkAulasMenu, visibleBefore);
+      }
+    }
+
+    const closePanel = async () => {
+      if (!panel || !isPanelElementVisible(panel)) return;
+      const closeBtn = panel.querySelector<HTMLElement>('.ui-selectcheckboxmenu-close');
+      if (closeBtn) {
+        closeBtn.click();
+      } else {
+        trigger.click();
+      }
+      await new Promise(r => setTimeout(r, 120));
+      if (isPanelElementVisible(panel) && typeof document !== 'undefined' && document.body) {
+        document.body.click();
+      }
+    };
+
+    const allItems = panel
+      ? extractSelectCheckboxMenuItems(panel).filter(it => !isSelectPlaceholderLabel(normalizeText(it.labelText)))
+      : [];
+
+    if (allItems.length > 0) {
+      const beforeConteudo = findConteudoEditorElements(form);
+      const beforeSig = readCheckAulasDomSummary().signature;
+
+      const alreadyCheckedItems = allItems.filter(it => it.isChecked);
+      const enabledItems = allItems.filter(it => !it.isDisabled);
+      let selected = Math.max(alreadyCheckedItems.length, visibleTokenCount);
+      let clickedAny = false;
+
+      for (const item of enabledItems) {
+        if (item.isChecked) continue;
+        if (selected < safeTarget) {
+          const clickTarget = item.checkboxBox || item.labelEl || item.input || item.li;
+          clickTarget.click();
+          clickedAny = true;
+          selected++;
+          await new Promise(r => setTimeout(r, 60));
+        }
+      }
+
+      // Re-lê os itens marcados antes de fechar
+      const afterItems = panel
+        ? extractSelectCheckboxMenuItems(panel).filter(it => !isSelectPlaceholderLabel(normalizeText(it.labelText)))
+        : [];
+      const afterCheckedCount = afterItems.filter(it => it.isChecked).length;
+
+      if (openedHere || (panel && isPanelElementVisible(panel))) {
+        await closePanel();
+      }
+
+      if (clickedAny) {
+        await waitForFormDomSettleAfterAction({
+          oldForm: form,
+          oldConteudoTa: beforeConteudo.textarea,
+          oldConteudoIframe: beforeConteudo.iframe,
+          oldCheckAulasSig: beforeSig,
+          expectChange: true,
+          timeoutMs: 6000,
+        });
+        await waitForPrimeFacesAjaxIdle(4000);
+      }
+
+      const freshMenu =
+        (typeof document !== 'undefined'
+          ? document.querySelector<HTMLElement>('.ui-selectcheckboxmenu[id*="checkAulas"], .ui-selectcheckboxmenu[id*="checkDisciplinas"]')
+          : null) || checkAulasMenu;
+      const freshTokenCount = readVisibleTokens(freshMenu).length;
+      const finalSelected = Math.max(freshTokenCount, afterCheckedCount, clickedAny ? selected : 0);
+
+      return {
+        foundControl: true,
+        total: allItems.length,
+        enabled: enabledItems.length,
+        alreadyChecked: alreadyCheckedItems.length,
+        selected: finalSelected,
+        changed: clickedAny,
+      };
+    }
+
+    if (openedHere) {
+      await closePanel();
+    }
+
+    // Menu existe com chips visíveis (ex: 1 aula pré-selecionada e bloqueada sem painel aberto)
+    if (visibleTokenCount > 0) {
+      return {
+        foundControl: true,
+        total: visibleTokenCount,
+        enabled: 0,
+        alreadyChecked: visibleTokenCount,
+        selected: visibleTokenCount,
+        changed: false,
+      };
+    }
+  }
+
+  // Caminho 2: Inputs checkAulas/checkDisciplinas no form ou no document inteiro (painel PrimeFaces no body)
+  const searchScope: ParentNode = typeof document !== 'undefined' ? document : form;
+  const formAulaInputs = Array.from(
+    form.querySelectorAll<HTMLInputElement>('input[id*="checkAulas:"], input[id*="checkDisciplinas:"]')
   ).filter(inp => !inp.id.endsWith('_focus'));
+  const aulaInputs =
+    formAulaInputs.length > 0
+      ? formAulaInputs
+      : Array.from(
+        searchScope.querySelectorAll<HTMLInputElement>('input[id*="checkAulas:"], input[id*="checkDisciplinas:"]')
+      ).filter(inp => !inp.id.endsWith('_focus'));
 
   if (aulaInputs.length === 0) {
-    return { foundControl: false, total: 0, enabled: 0, alreadyChecked: 0, selected: 0 };
+    if (visibleTokenCount > 0) {
+      return {
+        foundControl: true,
+        total: visibleTokenCount,
+        enabled: 0,
+        alreadyChecked: visibleTokenCount,
+        selected: visibleTokenCount,
+        changed: false,
+      };
+    }
+    return { foundControl: false, total: 0, enabled: 0, alreadyChecked: 0, selected: 0, changed: false };
   }
 
   const alreadyCheckedInputs = aulaInputs.filter(inp => isPrimeFacesCheckboxChecked(inp));
-  const enabledInputs = aulaInputs.filter(inp => !isPrimeFacesCheckboxDisabled(inp, form));
+  const enabledInputs = aulaInputs.filter(inp => !isPrimeFacesCheckboxDisabled(inp, searchScope));
   let selected = alreadyCheckedInputs.length;
+  const beforeConteudo = findConteudoEditorElements(form);
+  const beforeSig = readCheckAulasDomSummary().signature;
 
   for (const inp of enabledInputs) {
     if (isPrimeFacesCheckboxChecked(inp)) continue;
-    if (selected < targetQuantity) {
-      if (setPrimeFacesCheckbox(inp, true, form)) {
+    if (selected < safeTarget) {
+      if (setPrimeFacesCheckbox(inp, true, searchScope)) {
         selected++;
       }
     }
   }
 
-  if (enabledInputs.length > 0 && selected > alreadyCheckedInputs.length) {
-    await new Promise(r => setTimeout(r, 400));
-    await waitForPrimeFacesAjaxIdle(2000);
+  const changed = enabledInputs.length > 0 && selected > alreadyCheckedInputs.length;
+  if (changed) {
+    await waitForFormDomSettleAfterAction({
+      oldForm: form,
+      oldConteudoTa: beforeConteudo.textarea,
+      oldConteudoIframe: beforeConteudo.iframe,
+      oldCheckAulasSig: beforeSig,
+      expectChange: true,
+      timeoutMs: 3000,
+    });
   }
 
   return {
@@ -2248,7 +2654,38 @@ async function selectIescolarCheckAulas(
     enabled: enabledInputs.length,
     alreadyChecked: alreadyCheckedInputs.length,
     selected,
+    changed,
   };
+}
+
+/**
+ * Identifica checkboxes dentro de #formRegistroAula que NÃO pertencem à lista de METODOLOGIAS
+ * (ex: "* Aula(s):", "HABILIDADES BNCC", "Houve reposição para o dia?", "Selecionar todos").
+ * Evita cliques acidentais em "Houve reposição para o dia?" que disparam reset AJAX no formulário.
+ */
+export function isUnrelatedMethodologyCheckbox(input: HTMLInputElement, labelText: string): boolean {
+  const id = input.id || '';
+  if (!id || id.endsWith('_focus')) return true;
+  if (
+    id.includes('checkAulas') ||
+    id.includes('checkDisciplinas') ||
+    id.includes('checkExperienceValues') ||
+    id.includes('j_idt115') ||
+    id.toLowerCase().includes('reposicao')
+  ) {
+    return true;
+  }
+  const norm = normalizeText(labelText || '');
+  if (!norm || norm.length < 5 || isSelectPlaceholderLabel(norm)) return true;
+  if (
+    norm.includes('reposicao') ||
+    norm.includes('selecionar tod') ||
+    norm.includes('marcar tod') ||
+    /(?:noite|manha|tarde|matutino|vespertino|noturno)\s*-?\s*aula\s*\d+/i.test(norm)
+  ) {
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -2321,7 +2758,7 @@ export async function fillIescolarSingleDate(
       console.log(`[Professor Sync] checkAulas: ${aulasRes.total} aula(s) exibida(s) pelo iEscolar em ${group.date}.`);
     } else if (aulasRes.selected > 0 && aulasRes.selected < group.quantity) {
       unmappedWarnings.push(
-        `A planilha prevê ${group.quantity} aula(s) em ${group.date}, mas o iEscolar disponibilizou ${aulasRes.selected} aula(s).`
+        `A planilha prevê ${group.quantity} aula(s) em ${group.date}, mas o iEscolar disponibilizou ${aulasRes.selected} aula(s) neste dia.`
       );
     }
   } else {
@@ -2351,215 +2788,280 @@ export async function fillIescolarSingleDate(
     }
   }
 
-  // 5. Preenchimento de HABILIDADES BNCC (p:selectCheckboxMenu ou checkboxes em document)
-  const bnccMenuMatch = findSelectCheckboxMenuByLabel(
-    ['HABILIDADES BNCC', 'HABILIDADE BNCC', 'BNCC', 'HABILIDADES'],
-    form,
-    ['checkExperienceValues', 'bncc', 'habilidade']
-  );
+  const applyBnccAndMethodologies = async (targetForm: HTMLElement) => {
+    let liveForm = targetForm;
 
-  let bnccSelectedCount = 0;
-  let bnccAvailableCount = 0;
-  if (bnccMenuMatch.menu) {
-    const bnccRes = await applySelectCheckboxMenuSelections(bnccMenuMatch.menu, availableLabels => {
-      const match = matchIescolarBnccOptions(
-        group.combinedBncc,
-        group.combinedTopic,
-        group.combinedMethodology,
-        availableLabels
-      );
-      return match.selected;
-    });
-    bnccAvailableCount = bnccRes.availableCount;
-    bnccSelectedCount = bnccRes.selectedLabels.length;
-    form = getLiveForm();
-  } else if (typeof document !== 'undefined') {
-    const bnccInputs = Array.from(
-      document.querySelectorAll<HTMLInputElement>('input[id*="checkExperienceValues:"]')
-    ).filter(inp => !inp.id.endsWith('_focus'));
+    // 5. Preenchimento de HABILIDADES BNCC (p:selectCheckboxMenu ou checkboxes em document)
+    const bnccMenuMatch = findSelectCheckboxMenuByLabel(
+      ['HABILIDADES BNCC', 'HABILIDADE BNCC', 'BNCC', 'HABILIDADES'],
+      liveForm,
+      ['checkExperienceValues', 'bncc', 'habilidade']
+    );
 
-    if (bnccInputs.length > 0) {
-      const labelToInput = new Map<string, HTMLInputElement>();
-      for (const inp of bnccInputs) {
-        setPrimeFacesCheckbox(inp, false, document);
+    let bnccSelectedCount = 0;
+    let bnccAvailableCount = 0;
+    if (bnccMenuMatch.menu) {
+      const bnccRes = await applySelectCheckboxMenuSelections(bnccMenuMatch.menu, availableLabels => {
+        const match = matchIescolarBnccOptions(
+          group.combinedBncc,
+          group.combinedTopic,
+          group.combinedMethodology,
+          availableLabels
+        );
+        return match.selected;
+      });
+      bnccAvailableCount = bnccRes.availableCount;
+      bnccSelectedCount = bnccRes.selectedLabels.length;
+      await waitForPrimeFacesAjaxIdle(1500);
+      liveForm = getLiveForm();
+    } else if (typeof document !== 'undefined') {
+      const bnccInputs = Array.from(
+        document.querySelectorAll<HTMLInputElement>('input[id*="checkExperienceValues:"]')
+      ).filter(inp => !inp.id.endsWith('_focus'));
+
+      if (bnccInputs.length > 0) {
+        const labelToInput = new Map<string, HTMLInputElement>();
+        for (const inp of bnccInputs) {
+          setPrimeFacesCheckbox(inp, false, document);
+          const lbl = findLabelForCheckbox(inp, document);
+          const txt = (lbl?.textContent || '').replace(/\s+/g, ' ').trim();
+          if (txt) labelToInput.set(txt, inp);
+        }
+        bnccAvailableCount = labelToInput.size;
+
+        const match = matchIescolarBnccOptions(
+          group.combinedBncc,
+          group.combinedTopic,
+          group.combinedMethodology,
+          Array.from(labelToInput.keys())
+        );
+
+        for (const lblText of match.selected) {
+          const inp = labelToInput.get(lblText);
+          if (inp && setPrimeFacesCheckbox(inp, true, document)) {
+            bnccSelectedCount++;
+          }
+        }
+        await waitForPrimeFacesAjaxIdle(1500);
+        liveForm = getLiveForm();
+      }
+    }
+
+    // 6. Preenchimento de METODOLOGIAS (p:selectCheckboxMenu oficial do iEscolar ou checkboxes inline)
+    const metMenuMatch = findSelectCheckboxMenuByLabel(
+      ['METODOLOGIAS', 'METODOLOGIA'],
+      liveForm,
+      ['metodologia', ':0:j_idt', 'j_idt147:0', 'j_idt151:0']
+    );
+
+    let checkedMetCount = 0;
+    let metAvailableCount = 0;
+    if (metMenuMatch.menu) {
+      const metRes = await applySelectCheckboxMenuSelections(metMenuMatch.menu, availableLabels => {
+        const match = selectIescolarMethodologyOptions(
+          group.combinedMethodology,
+          group.combinedTopic,
+          group.combinedRecursos,
+          availableLabels
+        );
+        return match.selected;
+      });
+      metAvailableCount = metRes.availableCount;
+      checkedMetCount = metRes.selectedLabels.length;
+      await waitForPrimeFacesAjaxIdle(1500);
+      liveForm = getLiveForm();
+    } else if (typeof document !== 'undefined') {
+      const metInputs = Array.from(
+        document.querySelectorAll<HTMLInputElement>(
+          '#formRegistroAula input[id*="j_idt147:0:"], #formRegistroAula input[type="checkbox"], input[id*="metodologia"][type="checkbox"]'
+        )
+      ).filter(inp => {
         const lbl = findLabelForCheckbox(inp, document);
         const txt = (lbl?.textContent || '').replace(/\s+/g, ' ').trim();
-        if (txt) labelToInput.set(txt, inp);
-      }
-      bnccAvailableCount = labelToInput.size;
+        return !isUnrelatedMethodologyCheckbox(inp, txt);
+      });
 
-      const match = matchIescolarBnccOptions(
-        group.combinedBncc,
-        group.combinedTopic,
-        group.combinedMethodology,
-        Array.from(labelToInput.keys())
-      );
-
-      for (const lblText of match.selected) {
-        const inp = labelToInput.get(lblText);
-        if (inp && setPrimeFacesCheckbox(inp, true, document)) {
-          bnccSelectedCount++;
+      if (metInputs.length > 0) {
+        const labelToInput = new Map<string, HTMLInputElement>();
+        for (const inp of metInputs) {
+          setPrimeFacesCheckbox(inp, false, document);
+          const lbl = findLabelForCheckbox(inp, document);
+          const txt = (lbl?.textContent || '').replace(/\s+/g, ' ').trim();
+          if (txt) labelToInput.set(txt, inp);
         }
-      }
-      form = getLiveForm();
-    }
-  }
+        metAvailableCount = labelToInput.size;
 
-  // Só alerta se o diário realmente possuir opções BNCC cadastradas no portal e nenhuma pôde ser marcada
-  if (bnccAvailableCount > 0 && bnccSelectedCount === 0) {
-    unmappedWarnings.push(`Não foi possível confirmar a marcação automática em Habilidades BNCC. Confira antes de salvar.`);
-  }
+        const match = selectIescolarMethodologyOptions(
+          group.combinedMethodology,
+          group.combinedTopic,
+          group.combinedRecursos,
+          Array.from(labelToInput.keys())
+        );
 
-  // 6. Preenchimento de METODOLOGIAS (p:selectCheckboxMenu oficial do iEscolar ou checkboxes inline)
-  const metMenuMatch = findSelectCheckboxMenuByLabel(
-    ['METODOLOGIAS', 'METODOLOGIA'],
-    form,
-    ['metodologia', 'j_idt147:0']
-  );
-
-  let checkedMetCount = 0;
-  let metAvailableCount = 0;
-  if (metMenuMatch.menu) {
-    const metRes = await applySelectCheckboxMenuSelections(metMenuMatch.menu, availableLabels => {
-      const match = selectIescolarMethodologyOptions(
-        group.combinedMethodology,
-        group.combinedTopic,
-        group.combinedRecursos,
-        availableLabels
-      );
-      return match.selected;
-    });
-    metAvailableCount = metRes.availableCount;
-    checkedMetCount = metRes.selectedLabels.length;
-    form = getLiveForm();
-  } else if (typeof document !== 'undefined') {
-    const metInputs = Array.from(
-      document.querySelectorAll<HTMLInputElement>(
-        '#formRegistroAula input[id*="j_idt147:0:"], #formRegistroAula input[type="checkbox"], input[id*="metodologia"][type="checkbox"]'
-      )
-    ).filter(inp => {
-      if (!inp.id || inp.id.endsWith('_focus')) return false;
-      if (inp.id.includes('checkAulas') || inp.id.includes('checkExperienceValues')) return false;
-      const lbl = findLabelForCheckbox(inp, document);
-      return Boolean(lbl && (lbl.textContent || '').trim().length >= 5);
-    });
-
-    if (metInputs.length > 0) {
-      const labelToInput = new Map<string, HTMLInputElement>();
-      for (const inp of metInputs) {
-        setPrimeFacesCheckbox(inp, false, document);
-        const lbl = findLabelForCheckbox(inp, document);
-        const txt = (lbl?.textContent || '').replace(/\s+/g, ' ').trim();
-        if (txt) labelToInput.set(txt, inp);
-      }
-      metAvailableCount = labelToInput.size;
-
-      const match = selectIescolarMethodologyOptions(
-        group.combinedMethodology,
-        group.combinedTopic,
-        group.combinedRecursos,
-        Array.from(labelToInput.keys())
-      );
-
-      for (const lblText of match.selected) {
-        const inp = labelToInput.get(lblText);
-        if (inp && setPrimeFacesCheckbox(inp, true, document)) {
-          checkedMetCount++;
+        for (const lblText of match.selected) {
+          const inp = labelToInput.get(lblText);
+          if (inp && setPrimeFacesCheckbox(inp, true, document)) {
+            checkedMetCount++;
+          }
         }
+        await waitForPrimeFacesAjaxIdle(1500);
+        liveForm = getLiveForm();
       }
-      form = getLiveForm();
     }
-  }
 
-  if (metAvailableCount > 0 && checkedMetCount === 0) {
-    unmappedWarnings.push('Não foi possível confirmar a marcação automática em Metodologias. Confira o seletor.');
-  }
+    return {
+      liveForm,
+      bnccAvailableCount,
+      bnccSelectedCount,
+      metAvailableCount,
+      checkedMetCount,
+    };
+  };
 
-  // 7. Preenchimento do Conteúdo / Objeto de Conhecimento (Localizado pelo label CONTEÚDO no formulário)
-  const conteudoResult = await setConteudoInIescolarEditor(group.combinedTopic);
-  if (!conteudoResult.success) {
+  const fillAllFormEditors = async (targetForm: HTMLElement, checkedMetCount: number) => {
+    const editorWarnings: string[] = [];
+
+    // 7. Preenchimento do Conteúdo / Objeto de Conhecimento (Localizado pelo label CONTEÚDO no formulário)
+    const conteudoResult = await setConteudoInIescolarEditor(group.combinedTopic);
+    if (!conteudoResult.success) {
+      return { ok: false as const, conteudoResult, editorWarnings };
+    }
+
+    const liveForm = getLiveForm() || targetForm;
+
+    // Reserva o editor de Conteúdo (e qualquer outro preenchido) para impedir sobrescrita acidental
+    const claimed: EditorBlockExclude = {
+      textareaIds: new Set<string>(),
+      textareas: new Set<HTMLTextAreaElement>(),
+      iframes: new Set<HTMLIFrameElement>(),
+    };
+    const claimEditor = (els?: ConteudoEditorElements) => {
+      if (!els) return;
+      if (els.textareaId) claimed.textareaIds!.add(els.textareaId);
+      if (els.textarea) claimed.textareas!.add(els.textarea);
+      if (els.iframe) claimed.iframes!.add(els.iframe);
+    };
+    claimEditor(conteudoResult.elements);
+
+    // 8. Preenchimento de OUTRAS METODOLOGIAS (CKEditor próprio, se presente no formulário)
+    const outrasMetElements = findEditorBlockByLabel(['OUTRAS METODOLOGIAS', 'OUTRA METODOLOGIA'], liveForm, claimed);
+    if (outrasMetElements.textarea || outrasMetElements.iframe) {
+      const metEditorText =
+        group.combinedMethodology ||
+        'Mediação pedagógica dialogada com acompanhamento contínuo dos estudantes.';
+      await setEditorValueByElements(outrasMetElements, metEditorText);
+      claimEditor(outrasMetElements);
+    } else if (checkedMetCount === 0 && group.combinedMethodology) {
+      editorWarnings.push('Metodologia não correspondeu às opções marcáveis do formulário.');
+    }
+
+    // 9. Recursos Didáticos (CKEditor próprio: RECURSOS DIDÁTICOS — preenchido sempre que o campo existir)
+    const recursosText =
+      group.combinedRecursos || 'Quadro branco, marcador, atividade impressa e material de apoio didático.';
+    const recElements = findEditorBlockByLabel(['RECURSOS DIDÁTICOS', 'RECURSOS DIDATICOS', 'RECURSOS'], liveForm, claimed);
+    if (recElements.textarea || recElements.iframe) {
+      await setEditorValueByElements(recElements, recursosText);
+      claimEditor(recElements);
+    } else if (group.combinedRecursos) {
+      const recArea = liveForm.querySelector<HTMLTextAreaElement | HTMLInputElement>(
+        'textarea[id*="recurso"], textarea[name*="recurso"], textarea[id*="didatico"], input[id*="recurso"]'
+      );
+      if (recArea && !(recArea instanceof HTMLTextAreaElement && claimed.textareas!.has(recArea))) {
+        injectValue(recArea, group.combinedRecursos);
+      } else {
+        editorWarnings.push('Campo de Recursos Didáticos não localizado na tela.');
+      }
+    }
+
+    // 10. Atividade / Avaliação (CKEditor próprio, se existir na página — nunca fica vazio)
+    const ativElements = findEditorBlockByLabel(
+      ['ATIVIDADE', 'ATIVIDADES', 'AVALIAÇÃO', 'AVALIACAO'],
+      liveForm,
+      claimed
+    );
+    if (ativElements.textarea || ativElements.iframe) {
+      const ativText =
+        group.combinedAtividade ||
+        group.combinedObservations ||
+        `Atividade prática e dialogada de fixação sobre: ${group.combinedTopic.slice(0, 140)}.`;
+      await setEditorValueByElements(ativElements, ativText);
+      claimEditor(ativElements);
+    }
+
+    // 11. Observações (CKEditor próprio, se existir na página — nunca fica vazio)
+    const obsElements = findEditorBlockByLabel(
+      ['OBSERVAÇÕES', 'OBSERVACOES', 'OBSERVAÇÃO', 'OBSERVACAO'],
+      liveForm,
+      claimed
+    );
+    if (obsElements.textarea || obsElements.iframe) {
+      const obsText =
+        group.combinedObservations ||
+        'Acompanhamento contínuo da participação e desenvolvimento dos estudantes.';
+      await setEditorValueByElements(obsElements, obsText);
+      claimEditor(obsElements);
+    }
+
+    return { ok: true as const, conteudoResult, editorWarnings, formUsed: liveForm };
+  };
+
+  let selectorRes = await applyBnccAndMethodologies(form);
+  form = selectorRes.liveForm;
+
+  // Garante o formulário estável antes de escrever nos CKEditors
+  await waitForPrimeFacesAjaxIdle(1500);
+  form = getLiveForm();
+
+  let editorRes = await fillAllFormEditors(form, selectorRes.checkedMetCount);
+  if (!editorRes.ok) {
     return {
       success: false,
-      message: conteudoResult.unmappedWarning || 'Campo de Conteúdo / Objeto de Conhecimento não localizado no formulário.',
+      message: editorRes.conteudoResult.unmappedWarning || 'Campo de Conteúdo / Objeto de Conhecimento não localizado no formulário.',
     };
   }
 
-  // Reserva o editor de Conteúdo (e qualquer outro preenchido) para impedir sobrescrita acidental
-  const claimed: EditorBlockExclude = {
-    textareaIds: new Set<string>(),
-    textareas: new Set<HTMLTextAreaElement>(),
-    iframes: new Set<HTMLIFrameElement>(),
-  };
-  const claimEditor = (els?: ConteudoEditorElements) => {
-    if (!els) return;
-    if (els.textareaId) claimed.textareaIds!.add(els.textareaId);
-    if (els.textarea) claimed.textareas!.add(els.textarea);
-    if (els.iframe) claimed.iframes!.add(els.iframe);
-  };
-  claimEditor(conteudoResult.elements);
+  // 12. Vigia anti-limpeza tardia: se algum AJAX lento do PrimeFaces (.modal-loading) recriou #formRegistroAula
+  //     logo após o preenchimento (apagando os campos), aguarda estabilizar e reaplica tudo automaticamente!
+  await new Promise(r => setTimeout(r, 900));
+  await waitForPrimeFacesAjaxIdle(5000);
+  const postForm = getLiveForm();
+  const postConteudo = findConteudoEditorElements(postForm);
+  const postTaStripped = (postConteudo.textarea?.value || '').replace(/<[^>]+>/g, '').replace(/&nbsp;/g, '').trim();
+  let postIframeStripped = '';
+  try {
+    postIframeStripped = (postConteudo.iframe?.contentDocument?.body?.textContent || '').trim();
+  } catch { }
 
-  // 8. Preenchimento de OUTRAS METODOLOGIAS (CKEditor próprio, se presente no formulário)
-  const outrasMetElements = findEditorBlockByLabel(['OUTRAS METODOLOGIAS', 'OUTRA METODOLOGIA'], form, claimed);
-  if (outrasMetElements.textarea || outrasMetElements.iframe) {
-    const metEditorText =
-      group.combinedMethodology ||
-      'Mediação pedagógica dialogada com acompanhamento contínuo dos estudantes.';
-    await setEditorValueByElements(outrasMetElements, metEditorText);
-    claimEditor(outrasMetElements);
-  } else if (checkedMetCount === 0 && group.combinedMethodology) {
-    unmappedWarnings.push('Metodologia não correspondeu às opções marcáveis do formulário.');
-  }
+  const wasWipedByLateAjax =
+    postForm !== editorRes.formUsed ||
+    !postTaStripped ||
+    Boolean(postConteudo.iframe && !postIframeStripped);
 
-  // 9. Recursos Didáticos (CKEditor próprio: RECURSOS DIDÁTICOS — preenchido sempre que o campo existir)
-  const recursosText =
-    group.combinedRecursos || 'Quadro branco, marcador, atividade impressa e material de apoio didático.';
-  const recElements = findEditorBlockByLabel(['RECURSOS DIDÁTICOS', 'RECURSOS DIDATICOS', 'RECURSOS'], form, claimed);
-  if (recElements.textarea || recElements.iframe) {
-    await setEditorValueByElements(recElements, recursosText);
-    claimEditor(recElements);
-  } else if (group.combinedRecursos) {
-    const recArea = form.querySelector<HTMLTextAreaElement | HTMLInputElement>(
-      'textarea[id*="recurso"], textarea[name*="recurso"], textarea[id*="didatico"], input[id*="recurso"]'
-    );
-    if (recArea && !(recArea instanceof HTMLTextAreaElement && claimed.textareas!.has(recArea))) {
-      injectValue(recArea, group.combinedRecursos);
-    } else {
-      unmappedWarnings.push('Campo de Recursos Didáticos não localizado na tela.');
+  if (wasWipedByLateAjax) {
+    console.warn('[Professor Sync] Detectada limpeza tardia do formulário pelo PrimeFaces — restaurando preenchimento...');
+    await waitForPrimeFacesAjaxIdle(5000);
+    await waitForConteudoEditorReady(5000);
+    form = getLiveForm();
+    selectorRes = await applyBnccAndMethodologies(form);
+    form = selectorRes.liveForm;
+    const retryEditors = await fillAllFormEditors(form, selectorRes.checkedMetCount);
+    if (retryEditors.ok) {
+      editorRes = retryEditors;
     }
   }
 
-  // 10. Atividade / Avaliação (CKEditor próprio, se existir na página — nunca fica vazio)
-  const ativElements = findEditorBlockByLabel(
-    ['ATIVIDADE', 'ATIVIDADES', 'AVALIAÇÃO', 'AVALIACAO'],
-    form,
-    claimed
-  );
-  if (ativElements.textarea || ativElements.iframe) {
-    const ativText =
-      group.combinedAtividade ||
-      group.combinedObservations ||
-      `Atividade prática e dialogada de fixação sobre: ${group.combinedTopic.slice(0, 140)}.`;
-    await setEditorValueByElements(ativElements, ativText);
-    claimEditor(ativElements);
+  // Só alerta se o diário realmente possuir opções cadastradas no portal e nenhuma pôde ser marcada
+  if (selectorRes.bnccAvailableCount > 0 && selectorRes.bnccSelectedCount === 0) {
+    unmappedWarnings.push('Não foi possível confirmar a marcação automática em Habilidades BNCC. Confira antes de salvar.');
   }
-
-  // 11. Observações (CKEditor próprio, se existir na página — nunca fica vazio)
-  const obsElements = findEditorBlockByLabel(
-    ['OBSERVAÇÕES', 'OBSERVACOES', 'OBSERVAÇÃO', 'OBSERVACAO'],
-    form,
-    claimed
-  );
-  if (obsElements.textarea || obsElements.iframe) {
-    const obsText =
-      group.combinedObservations ||
-      'Acompanhamento contínuo da participação e desenvolvimento dos estudantes.';
-    await setEditorValueByElements(obsElements, obsText);
-    claimEditor(obsElements);
+  if (selectorRes.metAvailableCount > 0 && selectorRes.checkedMetCount === 0) {
+    unmappedWarnings.push('Não foi possível confirmar a marcação automática em Metodologias. Confira o seletor.');
   }
+  unmappedWarnings.push(...editorRes.editorWarnings);
 
   // Rola suavemente para o editor de Conteúdo preenchido para facilitar conferência
-  if (conteudoResult.elements?.container) {
-    conteudoResult.elements.container.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  if (editorRes.conteudoResult.elements?.container) {
+    editorRes.conteudoResult.elements.container.scrollIntoView({ behavior: 'smooth', block: 'center' });
   }
 
   return {
@@ -4957,15 +5459,17 @@ export async function scanIescolarCalendarDates(): Promise<IescolarCalendarScanR
   }
 
   const readCheckAulasSnapshot = (): { count: number; signature: string } => {
-    // 1. Chips visíveis do p:selectCheckboxMenu multiple="true" (ex: "NOITE - Aula 4 - LINGUAGEM MATEMÁTICA")
+    // 1. Chips visíveis do p:selectCheckboxMenu multiple="true" (checkAulas ou checkDisciplinas)
     const tokenLabels = Array.from(
       document.querySelectorAll<HTMLElement>(
-        '[id*="checkAulas"] .ui-selectcheckboxmenu-token-label, [id*="checkAulas"] .ui-selectcheckboxmenu-token'
+        '[id*="checkAulas"] .ui-selectcheckboxmenu-token-label, [id*="checkAulas"] .ui-selectcheckboxmenu-token, [id*="checkDisciplinas"] .ui-selectcheckboxmenu-token-label, [id*="checkDisciplinas"] .ui-selectcheckboxmenu-token'
       )
     );
     // Evita contar token + token-label duplicados se ambos existirem
     const uniqueTokens = Array.from(
-      document.querySelectorAll<HTMLElement>('[id*="checkAulas"] .ui-selectcheckboxmenu-token')
+      document.querySelectorAll<HTMLElement>(
+        '[id*="checkAulas"] .ui-selectcheckboxmenu-token, [id*="checkDisciplinas"] .ui-selectcheckboxmenu-token'
+      )
     );
     if (uniqueTokens.length > 0) {
       const sig = uniqueTokens.map(t => (t.textContent || '').trim()).join('|');
@@ -4976,10 +5480,10 @@ export async function scanIescolarCalendarDates(): Promise<IescolarCalendarScanR
       return { count: tokenLabels.length, signature: sig };
     }
 
-    // 2. Inputs internos de checkAulas (busca no document inteiro pois o painel PrimeFaces pode estar no body)
-    const inputs = Array.from(document.querySelectorAll<HTMLInputElement>('input[id*="checkAulas:"]')).filter(
-      inp => !inp.id.endsWith('_focus')
-    );
+    // 2. Inputs internos de checkAulas/checkDisciplinas (busca no document inteiro pois o painel PrimeFaces pode estar no body)
+    const inputs = Array.from(
+      document.querySelectorAll<HTMLInputElement>('input[id*="checkAulas:"], input[id*="checkDisciplinas:"]')
+    ).filter(inp => !inp.id.endsWith('_focus'));
     if (inputs.length > 0) {
       const sig = inputs
         .map(inp => {
@@ -5027,7 +5531,7 @@ export async function scanIescolarCalendarDates(): Promise<IescolarCalendarScanR
         const metMatch = findSelectCheckboxMenuByLabel(
           ['METODOLOGIAS', 'METODOLOGIA'],
           liveForm,
-          ['metodologia', 'j_idt147:0']
+          ['metodologia', ':0:j_idt', 'j_idt147:0', 'j_idt151:0']
         );
         if (metMatch.menu) {
           capturedMethodologyOptions = await readSelectCheckboxMenuOptions(metMatch.menu);
@@ -5037,9 +5541,11 @@ export async function scanIescolarCalendarDates(): Promise<IescolarCalendarScanR
               '#formRegistroAula input[id*="j_idt147:0:"], #formRegistroAula input[type="checkbox"], input[id*="metodologia"][type="checkbox"]'
             )
           )
-            .filter(inp => inp.id && !inp.id.endsWith('_focus') && !inp.id.includes('checkAulas') && !inp.id.includes('checkExperienceValues'))
-            .map(inp => (findLabelForCheckbox(inp, document)?.textContent || '').replace(/\s+/g, ' ').trim())
-            .filter(t => t.length >= 5 && !isSelectPlaceholderLabel(normalizeText(t)));
+            .filter(inp => {
+              const txt = (findLabelForCheckbox(inp, document)?.textContent || '').replace(/\s+/g, ' ').trim();
+              return !isUnrelatedMethodologyCheckbox(inp, txt);
+            })
+            .map(inp => (findLabelForCheckbox(inp, document)?.textContent || '').replace(/\s+/g, ' ').trim());
           if (inlineMet.length > 0) capturedMethodologyOptions = inlineMet;
         }
       }

@@ -2,7 +2,7 @@
   "name": "professor-sync",
   "description": "Central de planejamento, registro de aulas e frequência rápida para SIAGE PB e iEscolar Online.",
   "private": true,
-  "version": "1.1.0",
+  "version": "1.1.1",
   "type": "module",
   "scripts": {
     "dev": "wxt",

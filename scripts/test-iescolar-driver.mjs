@@ -28,6 +28,8 @@ import {
   decideBatchRetryOutcome,
   isChromaticBackgroundColor,
   buildMultiDiaryIescolarAiPrompt,
+  selectIescolarCheckAulas,
+  isUnrelatedMethodologyCheckbox,
 } from '../extension/utils/iescolar-driver.ts';
 
 console.log('--- INICIANDO TESTES DO DRIVER IESCOLAR (DADOS FICTÍCIOS) ---');
@@ -1093,6 +1095,246 @@ try {
   assert(smartMultiPrompt.includes('Práticas laboratoriais- (Robótica, Matemática ou Ciências)'), 'Deve incluir metodologias reais capturadas do diário');
   assert(smartMultiPrompt.includes('USE EXCLUSIVAMENTE códigos/habilidades desta lista'), 'Deve proibir inventar códigos BNCC inexistentes');
   console.log('✅ [TEST 33] Prompt inteligente multi-diários com catálogo real de BNCC e Metodologias validado!');
+
+  // 34. Seleção real de "* Aula(s):" via PrimeFaces p:selectCheckboxMenu multiple="true" (chips no form + painel no body)
+  const buildCheckAulasMock = (itemsSpec, initialTokenLabels = []) => {
+    const createNode = (tag, attrs = {}, children = []) => {
+      const classes = new Set((attrs.className || '').split(/\s+/).filter(Boolean));
+      const el = {
+        tagName: tag.toUpperCase(),
+        id: attrs.id || '',
+        type: attrs.type || '',
+        checked: Boolean(attrs.checked),
+        disabled: Boolean(attrs.disabled),
+        textContent: attrs.textContent || '',
+        parentElement: null,
+        children: [],
+        isConnected: true,
+        _attrs: { ...attrs },
+        _onClick: attrs.onClick || null,
+        classList: {
+          contains: c => classes.has(c),
+          add: c => classes.add(c),
+          remove: c => classes.delete(c),
+        },
+        get className() {
+          return Array.from(classes).join(' ');
+        },
+        getAttribute(name) {
+          if (name === 'style') return this._attrs.styleStr || '';
+          return this._attrs[name] || null;
+        },
+        closest(sel) {
+          let cur = this;
+          while (cur) {
+            if (cur._matches(sel)) return cur;
+            cur = cur.parentElement;
+          }
+          return null;
+        },
+        _matches(selector) {
+          return selector.split(',').map(s => s.trim()).some(part => {
+            if (part.includes(' ')) {
+              const segs = part.split(/\s+/).filter(Boolean);
+              const last = segs[segs.length - 1];
+              if (!this._matches(last)) return false;
+              let anc = this.parentElement;
+              for (let i = segs.length - 2; i >= 0; i--) {
+                let matchedAnc = false;
+                while (anc) {
+                  if (anc._matches(segs[i])) {
+                    matchedAnc = true;
+                    anc = anc.parentElement;
+                    break;
+                  }
+                  anc = anc.parentElement;
+                }
+                if (!matchedAnc) return false;
+              }
+              return true;
+            }
+            const idContainsMatch = part.match(/\[id\*="([^"]+)"\]/);
+            if (idContainsMatch && !this.id.includes(idContainsMatch[1])) return false;
+            const stripped = part.replace(/\[[^\]]+\]/g, '');
+            const tagM = stripped.match(/^([a-z0-9]+)/i);
+            if (tagM && this.tagName !== tagM[1].toUpperCase()) return false;
+            const classMatches = [...stripped.matchAll(/\.([a-zA-Z0-9_-]+)/g)].map(m => m[1]);
+            for (const c of classMatches) {
+              if (!this.classList.contains(c)) return false;
+            }
+            return true;
+          });
+        },
+        querySelectorAll(selector) {
+          const out = [];
+          const walk = n => {
+            for (const ch of n.children) {
+              if (ch._matches(selector)) out.push(ch);
+              walk(ch);
+            }
+          };
+          walk(this);
+          return out;
+        },
+        querySelector(selector) {
+          return this.querySelectorAll(selector)[0] || null;
+        },
+        click() {
+          if (this._onClick) this._onClick();
+        },
+      };
+      for (const c of children) {
+        c.parentElement = el;
+        el.children.push(c);
+      }
+      return el;
+    };
+
+    const tokensContainer = createNode('ul', { className: 'ui-selectcheckboxmenu-multiple-container' });
+    const addToken = text => {
+      const tok = createNode('li', { className: 'ui-selectcheckboxmenu-token', textContent: text });
+      tok.parentElement = tokensContainer;
+      tokensContainer.children.push(tok);
+    };
+    initialTokenLabels.forEach(addToken);
+
+    const trigger = createNode('div', { className: 'ui-selectcheckboxmenu-trigger' });
+    const menu = createNode(
+      'div',
+      { id: 'formRegistroAula:checkAulas', className: 'ui-selectcheckboxmenu ui-widget' },
+      [tokensContainer, trigger]
+    );
+    const fieldBlock = createNode('div', {}, [
+      createNode('label', { textContent: '* Aula(s):' }),
+      menu,
+    ]);
+
+    const closeBtn = createNode('a', { className: 'ui-selectcheckboxmenu-close' });
+    const header = createNode('div', { className: 'ui-selectcheckboxmenu-header' }, [closeBtn]);
+
+    const liNodes = itemsSpec.map((spec, idx) => {
+      const box = createNode('div', {
+        className: `ui-chkbox-box${spec.checked ? ' ui-state-active' : ''}${spec.disabled ? ' ui-state-disabled' : ''}`,
+      });
+      const inp = createNode('input', {
+        id: `formRegistroAula:checkAulas:${idx}`,
+        type: 'checkbox',
+        checked: Boolean(spec.checked),
+        disabled: Boolean(spec.disabled),
+      });
+      const lbl = createNode('label', { textContent: spec.label });
+      const li = createNode('li', { className: `ui-selectcheckboxmenu-item${spec.disabled ? ' ui-state-disabled' : ''}` }, [
+        createNode('div', { className: 'ui-chkbox' }, [box, inp]),
+        lbl,
+      ]);
+      box._onClick = () => {
+        if (inp.disabled) return;
+        inp.checked = !inp.checked;
+        if (inp.checked) {
+          box.classList.add('ui-state-active');
+          addToken(spec.label);
+        } else {
+          box.classList.remove('ui-state-active');
+        }
+      };
+      return { li, inp, box };
+    });
+
+    const ul = createNode('ul', { className: 'ui-selectcheckboxmenu-items' }, liNodes.map(x => x.li));
+    const panel = createNode(
+      'div',
+      { id: 'formRegistroAula:checkAulas_panel', className: 'ui-selectcheckboxmenu-panel', styleStr: 'display: none;' },
+      [header, createNode('div', { className: 'ui-selectcheckboxmenu-items-wrapper' }, [ul])]
+    );
+
+    let triggerClicksCount = 0;
+    trigger._onClick = () => {
+      triggerClicksCount++;
+      const hidden = panel._attrs.styleStr.includes('none');
+      panel._attrs.styleStr = hidden ? 'display: block;' : 'display: none;';
+    };
+    closeBtn._onClick = () => {
+      panel._attrs.styleStr = 'display: none;';
+    };
+
+    const form = createNode('form', { id: 'formRegistroAula' }, [fieldBlock]);
+    const body = createNode('div', {}, [form, panel]);
+
+    return { body, form, menu, panel, liNodes, getTriggerClicks: () => triggerClicksCount };
+  };
+
+  // 34.1: 2 aulas já pré-selecionadas como chips (não abre menu nem dispara falso aviso)
+  const caTwoPre = buildCheckAulasMock(
+    [
+      { label: 'NOITE - Aula 4 - LINGUAGEM MATEMÁTICA', checked: true, disabled: true },
+      { label: 'NOITE - Aula 5 - LINGUAGEM MATEMÁTICA', checked: true, disabled: true },
+    ],
+    ['NOITE - Aula 4 - LINGUAGEM MATEMÁTICA', 'NOITE - Aula 5 - LINGUAGEM MATEMÁTICA']
+  );
+  globalThis.document = {
+    body: caTwoPre.body,
+    getElementById: id => (id === caTwoPre.panel.id ? caTwoPre.panel : null),
+    querySelector: sel => caTwoPre.body.querySelector(sel),
+    querySelectorAll: sel => caTwoPre.body.querySelectorAll(sel),
+  };
+  const resPre2 = await selectIescolarCheckAulas(caTwoPre.form, 2);
+  assert.strictEqual(resPre2.foundControl, true, 'Deve reconhecer checkAulas p:selectCheckboxMenu com 2 chips');
+  assert.strictEqual(resPre2.selected, 2, 'Deve confirmar 2 aulas já pré-selecionadas');
+  assert.strictEqual(caTwoPre.getTriggerClicks(), 0, 'Não deve clicar no dropdown quando 2 chips já estão selecionados');
+
+  // 34.2: Apenas 1 aula pré-selecionada, mas 2ª aula está disponível no painel no body -> abre, marca e fecha!
+  const caOneOfTwo = buildCheckAulasMock(
+    [
+      { label: 'NOITE - Aula 4 - LINGUAGEM MATEMÁTICA', checked: true, disabled: false },
+      { label: 'NOITE - Aula 5 - LINGUAGEM MATEMÁTICA', checked: false, disabled: false },
+    ],
+    ['NOITE - Aula 4 - LINGUAGEM MATEMÁTICA']
+  );
+  globalThis.document = {
+    body: caOneOfTwo.body,
+    getElementById: id => (id === caOneOfTwo.panel.id ? caOneOfTwo.panel : null),
+    querySelector: sel => caOneOfTwo.body.querySelector(sel),
+    querySelectorAll: sel => caOneOfTwo.body.querySelectorAll(sel),
+  };
+  const resOneOfTwo = await selectIescolarCheckAulas(caOneOfTwo.form, 2);
+  assert.strictEqual(resOneOfTwo.foundControl, true, 'Deve localizar checkAulas quando 1 de 2 aulas vem marcada');
+  assert.strictEqual(resOneOfTwo.selected, 2, 'Deve selecionar automaticamente a 2ª aula disponível no painel');
+  assert.strictEqual(caOneOfTwo.liNodes[1].inp.checked, true, 'Checkbox da 2ª aula deve ficar marcado');
+  assert(caOneOfTwo.panel._attrs.styleStr.includes('none'), 'Painel de checkAulas deve fechar após marcar');
+
+  // 34.3: Planilha prevê 2 aulas, mas o portal só tem 1 aula disponível no dia -> retorna foundControl=true, selected=1
+  const caOnlyOne = buildCheckAulasMock(
+    [{ label: 'NOITE - Aula 4 - LINGUAGEM MATEMÁTICA', checked: true, disabled: true }],
+    ['NOITE - Aula 4 - LINGUAGEM MATEMÁTICA']
+  );
+  globalThis.document = {
+    body: caOnlyOne.body,
+    getElementById: id => (id === caOnlyOne.panel.id ? caOnlyOne.panel : null),
+    querySelector: sel => caOnlyOne.body.querySelector(sel),
+    querySelectorAll: sel => caOnlyOne.body.querySelectorAll(sel),
+  };
+  const resOnlyOne = await selectIescolarCheckAulas(caOnlyOne.form, 2);
+  assert.strictEqual(resOnlyOne.foundControl, true, 'Deve localizar checkAulas mesmo quando o portal só tem 1 aula');
+  assert.strictEqual(resOnlyOne.selected, 1, 'Deve reportar exatamente 1 aula disponível no portal');
+  console.log('✅ [TEST 34] Seleção de "* Aula(s):" (p:selectCheckboxMenu com chips + painel no body + 1 de 2 aulas) validada!');
+
+  // 35. Proteção anti-reset: checkbox "Houve reposição para o dia?" nunca pode ser tocado como metodologia
+  assert.strictEqual(
+    isUnrelatedMethodologyCheckbox({ id: 'formRegistroAula:j_idt115_input' }, 'Houve reposição para o dia?'),
+    true,
+    'Checkbox "Houve reposição para o dia?" deve ser rigorosamente ignorado'
+  );
+  assert.strictEqual(
+    isUnrelatedMethodologyCheckbox({ id: 'formRegistroAula:checkAulas:0' }, 'NOITE - Aula 5 - PENSAMENTO COMPUTACIONAL'),
+    true,
+    'Checkbox de aula não pode ser tratado como metodologia'
+  );
+  assert.strictEqual(
+    isUnrelatedMethodologyCheckbox({ id: 'formRegistroAula:j_idt147:0:j_idt153:4' }, 'Aula expositiva e/ou dialogada'),
+    false,
+    'Checkbox real de metodologia deve ser permitido'
+  );
+  console.log('✅ [TEST 35] Proteção contra clique acidental em "Houve reposição para o dia?" validada!');
 } finally {
   globalThis.document = prevDoc;
 }
